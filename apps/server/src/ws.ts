@@ -3191,6 +3191,40 @@ export const layerWsRpc = (
                   orchestratorThreadId: launched.threadId,
                 });
 
+                if (existingId !== null && existingId !== launched.threadId) {
+                  const projectThreads = yield* threadManagement
+                    .listProjectThreads({ projectId: project.id, includeSubagents: false })
+                    .pipe(Effect.catchCause(() => Effect.succeed([])));
+                  const candidateIds = projectThreads.map((thread) => thread.id);
+                  const activeSnapshot =
+                    candidateIds.length === 0
+                      ? null
+                      : yield* threadManagement
+                          .readShellSnapshot({ location: "active", threadIds: candidateIds })
+                          .pipe(
+                            Effect.flatten,
+                            Effect.catchCause(() => Effect.succeed(null)),
+                          );
+                  const activeWorkers = (activeSnapshot?.threads ?? []).filter(
+                    (thread) =>
+                      thread.deletedAt === null &&
+                      thread.archivedAt === null &&
+                      thread.managedByThreadId === existingId,
+                  );
+                  for (const worker of activeWorkers) {
+                    yield* threadManagement
+                      .dispatch({
+                        type: "thread.metadata.update",
+                        commandId: CommandId.make(
+                          `project-orchestrator:rebind:${worker.id}:${commandSuffix}`,
+                        ),
+                        threadId: worker.id,
+                        managedByThreadId: launched.threadId,
+                      })
+                      .pipe(Effect.catchCause(() => Effect.void));
+                  }
+                }
+
                 return { projectId: project.id, threadId: launched.threadId, created: true };
               }),
             )

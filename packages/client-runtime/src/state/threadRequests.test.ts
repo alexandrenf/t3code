@@ -1,4 +1,4 @@
-import { presentThreadShell } from "./models.ts";
+import { type EnvironmentThreadShell, presentThreadShell } from "./models.ts";
 import { threadKey } from "./entities.ts";
 import {
   EnvironmentId,
@@ -715,20 +715,21 @@ it("rolls up pending user input questions from managed worker threads", () => {
       hasPendingUserInput: true,
     },
   ]);
+  const workerRequests = Atom.make<PendingThreadRequests | null>({
+    approvals: [],
+    userInputs: [
+      {
+        requestId: RuntimeRequestId.make("req-q1"),
+        createdAt: "2026-11-30T00:00:00Z",
+        questions: [],
+        responseCapability: "live",
+        dismissible: false,
+      },
+    ],
+  });
   const userInputsAtom = createChildThreadUserInputsAtom({
     childThreadInputsAtom: () => children,
-    pendingRequestsAtom: () =>
-      Atom.make<PendingThreadRequests | null>({
-        approvals: [],
-        userInputs: [
-          {
-            requestId: RuntimeRequestId.make("req-q1"),
-            createdAt: "2026-11-30T00:00:00Z",
-            questions: [],
-            dismissible: false,
-          },
-        ],
-      }),
+    pendingRequestsAtom: () => workerRequests,
   });
   const registry = AtomRegistry.make();
   const unmount = registry.mount(userInputsAtom(parent));

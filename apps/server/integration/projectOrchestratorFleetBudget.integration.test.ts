@@ -145,9 +145,8 @@ it.layer(layerTest)("project orchestrator 50-worker wire budget", (it) => {
           ),
         ];
 
-        for (let index = 0; index < events.length; index++) {
-          const event = events[index]!;
-          yield* projectionStore.apply(event, index + 2);
+        for (const event of events) {
+          yield* projectionStore.apply(event);
         }
 
         const snapshot = yield* projectionStore.getShellSnapshot({ projectId });
