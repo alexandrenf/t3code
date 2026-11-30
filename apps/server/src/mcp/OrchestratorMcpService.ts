@@ -43,6 +43,8 @@ import {
   type OrchestratorMcpThreadListInput,
   type OrchestratorMcpThreadListItem,
   type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadManageInput,
+  type OrchestratorMcpThreadManageResult,
   type OrchestratorMcpThreadReadInput,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
@@ -239,6 +241,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadInterruptInput,
   ) => Effect.Effect<OrchestratorMcpThreadInterruptResult, OrchestratorMcpFailure>;
+  readonly manageThread: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpThreadManageInput,
+  ) => Effect.Effect<OrchestratorMcpThreadManageResult, OrchestratorMcpFailure>;
 }
 
 export class OrchestratorMcpService extends Context.Service<
@@ -1042,6 +1048,13 @@ function listItemFromShell(
     ...threadBackgroundWork(shell),
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
+    ...(shell.role === undefined ? {} : { role: shell.role }),
+    ...(shell.managedByThreadId === undefined
+      ? {}
+      : { managedByThreadId: shell.managedByThreadId }),
+    ...(shell.orchestratorMuted === undefined
+      ? {}
+      : { orchestratorMuted: shell.orchestratorMuted }),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
@@ -1095,6 +1108,13 @@ function threadDetail(
     worktreePath: projection.thread.worktreePath,
     parentThreadId: projection.thread.lineage.parentThreadId,
     relationshipToParent: projection.thread.lineage.relationshipToParent,
+    ...(projection.thread.role === undefined ? {} : { role: projection.thread.role }),
+    ...(projection.thread.managedByThreadId === undefined
+      ? {}
+      : { managedByThreadId: projection.thread.managedByThreadId }),
+    ...(projection.thread.orchestratorMuted === undefined
+      ? {}
+      : { orchestratorMuted: projection.thread.orchestratorMuted }),
     ...(projection.thread.delegatedFrom == null
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
@@ -2472,6 +2492,12 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
+      if (bindToCurrentThread && parent?.thread.role === "orchestrator" && input.freshSession) {
+        return yield* failure(
+          "invalid_request",
+          "freshSession is not allowed when bound to a Project Orchestrator thread; omit freshSession to keep its persistent session.",
+        );
+      }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
       // Never end on a lone high surrogate, which renders as a broken character.
@@ -3544,6 +3570,12 @@ const make = Effect.gen(function* () {
     ),
     listThreads: Effect.fn("OrchestratorMcpService.listThreads")(function* (scope, input) {
       const { parent } = yield* loadCaller(scope, []);
+      if (input.managedByCurrentThread === true && parent === undefined) {
+        return yield* failure(
+          "target_required",
+          "managedByCurrentThread needs an agent running inside a T3 thread.",
+        );
+      }
       const projectId = input.allProjects
         ? null
         : yield* resolveProjectTarget(
@@ -3613,18 +3645,30 @@ const make = Effect.gen(function* () {
               );
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
+      const managedByCurrentThread = input.managedByCurrentThread === true;
+      const excludeMuted =
+        (managedByCurrentThread && input.includeMuted !== true) || input.includeMuted === false;
       let page: ReadonlyArray<OrchestrationV2ThreadShell>;
       let total: number;
-      if (statuses === null && input.snoozed === undefined) {
+      if (
+        statuses === null &&
+        input.snoozed === undefined &&
+        !managedByCurrentThread &&
+        !excludeMuted
+      ) {
         total = candidates.length;
         page = yield* shellsOf(candidates.slice(cursor, cursor + limit));
       } else {
-        // Status and snooze state are derived from the shell.
+        // Status, snooze, and orchestrator management state are derived from the shell.
         const filtered = (yield* shellsOf(candidates))
           .filter((thread) => statuses === null || statuses.has(listedThreadStatus(thread)))
           .filter(
             (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
-          );
+          )
+          .filter(
+            (thread) => !managedByCurrentThread || thread.managedByThreadId === parent?.thread.id,
+          )
+          .filter((thread) => !excludeMuted || thread.orchestratorMuted !== true);
         total = filtered.length;
         page = filtered.slice(cursor, cursor + limit);
       }
@@ -3961,6 +4005,128 @@ const make = Effect.gen(function* () {
         runId: result.run.id,
         status: result.type === "already_terminal" ? result.run.status : "interrupt_requested",
       } satisfies OrchestratorMcpThreadInterruptResult;
+    }),
+    manageThread: Effect.fn("OrchestratorMcpService.manageThread")(function* (scope, input) {
+      const { parent, limits } = yield* loadCaller(scope, []);
+      const target = yield* threadManagement
+        .getThreadShell(input.threadId)
+        .pipe(
+          Effect.mapError((error) =>
+            failure(
+              "orchestration_error",
+              `Unable to locate thread ${input.threadId}: ${errorMessage(error)}`,
+            ),
+          ),
+        );
+      if (target === null || target.deletedAt !== null) {
+        return yield* threadNotFound(
+          threadManagement,
+          scope,
+          input.threadId,
+          `Thread ${input.threadId} was not found.`,
+        );
+      }
+      if (target.id !== parent?.thread.id) {
+        yield* assertTargetWithinLimits(limits, target);
+      }
+      let orchestratorThreadId: ThreadId | undefined;
+      if (input.action === "attach") {
+        orchestratorThreadId = input.orchestratorThreadId ?? parent?.thread.id;
+        if (orchestratorThreadId === undefined) {
+          return yield* failure(
+            "target_required",
+            "Pass orchestratorThreadId: this MCP client is not running inside a T3 thread.",
+          );
+        }
+        if (orchestratorThreadId === input.threadId) {
+          return yield* failure("invalid_request", "A thread cannot manage itself.");
+        }
+        if (target.role === "orchestrator") {
+          return yield* failure(
+            "invalid_request",
+            "An orchestrator thread cannot be attached as a worker.",
+          );
+        }
+        const orchestrator = yield* threadManagement
+          .getThreadShell(orchestratorThreadId)
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                "orchestration_error",
+                `Unable to locate orchestrator thread ${orchestratorThreadId}: ${errorMessage(error)}`,
+              ),
+            ),
+          );
+        if (orchestrator === null || orchestrator.deletedAt !== null) {
+          return yield* threadNotFound(
+            threadManagement,
+            scope,
+            orchestratorThreadId,
+            `Orchestrator thread ${orchestratorThreadId} was not found.`,
+          );
+        }
+        if (orchestrator.projectId !== target.projectId) {
+          return yield* failure(
+            "invalid_request",
+            "Worker and orchestrator threads must belong to the same project.",
+          );
+        }
+      }
+      const key = yield* requestKey(input.clientRequestId);
+      const commandId = stableCommandId({
+        scope,
+        requestKey: key,
+        operation: `thread-manage:${input.action}:${input.threadId}`,
+      });
+      const dispatched = yield* threadManagement
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId,
+          threadId: input.threadId,
+          ...(input.action === "attach"
+            ? { managedByThreadId: orchestratorThreadId! }
+            : input.action === "detach"
+              ? { managedByThreadId: null }
+              : input.action === "mute"
+                ? { orchestratorMuted: true }
+                : { orchestratorMuted: false }),
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            failure(
+              "orchestration_error",
+              `Unable to ${input.action} thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+            ),
+          ),
+        );
+      const metadataEvent = dispatched.storedEvents?.find(
+        (stored) => stored.event.type === "thread.metadata-updated",
+      );
+      const updated =
+        metadataEvent?.event.type === "thread.metadata-updated"
+          ? metadataEvent.event.payload
+          : yield* threadManagement
+              .getThreadShell(input.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+      const managedByThreadId =
+        input.action === "attach"
+          ? (updated?.managedByThreadId ?? orchestratorThreadId!)
+          : input.action === "detach"
+            ? null
+            : (updated?.managedByThreadId ?? target.managedByThreadId ?? null);
+      const orchestratorMuted =
+        input.action === "mute"
+          ? true
+          : input.action === "unmute"
+            ? false
+            : (updated?.orchestratorMuted ?? target.orchestratorMuted ?? false);
+      return {
+        threadId: input.threadId,
+        action: input.action,
+        managedByThreadId,
+        orchestratorMuted,
+        sequence: dispatched.sequence,
+      } satisfies OrchestratorMcpThreadManageResult;
     }),
   });
 });

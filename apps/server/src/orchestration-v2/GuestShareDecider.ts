@@ -36,6 +36,11 @@ export const GUEST_FAILURE = {
 const isExpired = (share: ThreadGuestShare, now: DateTime.Utc) =>
   DateTime.toEpochMillis(now) >= Date.parse(share.expiresAt);
 
+/** Orchestrator and managed worker threads carry internal wakes and state that must not leak to guests. */
+export const isGuestShareDisallowedThread = (
+  thread: Pick<OrchestrationV2AppThread, "role" | "managedByThreadId">,
+): boolean => thread.role === "orchestrator" || thread.managedByThreadId != null;
+
 const pendingAttachments = (share: ThreadGuestShare | null) =>
   share?.messages.flatMap((message) =>
     message.status === "pending" ? (message.attachments ?? []) : [],
@@ -113,6 +118,9 @@ export function decideGuestShareCommand(input: {
   switch (command.type) {
     case "thread.guest-share.open": {
       if (thread.archivedAt !== null) return Result.fail("Archived threads cannot be shared.");
+      if (isGuestShareDisallowedThread(thread)) {
+        return Result.fail("Project orchestrator and managed worker threads cannot be shared.");
+      }
       if (share?.messages.some((message) => message.status === "pending")) {
         return Result.fail("Answer or dismiss waiting guest messages before replacing this link.");
       }

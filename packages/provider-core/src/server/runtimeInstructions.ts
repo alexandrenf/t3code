@@ -1,4 +1,4 @@
-import type { AgentFeedbackMode } from "@t3tools/contracts";
+import type { AgentFeedbackMode, ProjectPinnedContextEntry } from "@t3tools/contracts";
 
 import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
 
@@ -104,4 +104,140 @@ export function buildWorkspaceInstructions(
   return [...head, ...shown, ...(hidden > 0 ? [`- Not listed: ${hidden} more`] : []), ...tail].join(
     "\n",
   );
+}
+
+/** Codex truncates additionalContext entries over 4,000 bytes; keep every chunk strictly below it. */
+export const PROJECT_CONTEXT_CHUNK_MAX_BYTES = 3_600;
+
+export interface ProjectContextChunk {
+  readonly key: string;
+  readonly text: string;
+}
+
+/** Splits UTF-8 text into chunks of at most `maxBodyBytes` without breaking code points. */
+function splitUtf8Text(text: string, maxBodyBytes: number): ReadonlyArray<string> {
+  if (text.length === 0) return [];
+  if (byteLength(text) <= maxBodyBytes) return [text];
+  const codePoints = Array.from(text);
+  const chunks: Array<string> = [];
+  let start = 0;
+  const minPreferredSplitBytes = Math.floor(maxBodyBytes * 0.25);
+  while (start < codePoints.length) {
+    let bytes = 0;
+    let end = start;
+    let lastParagraphEnd = -1;
+    let lastLineEnd = -1;
+    let lastSpaceEnd = -1;
+    while (end < codePoints.length) {
+      const char = codePoints[end]!;
+      const charBytes = byteLength(char);
+      if (bytes + charBytes > maxBodyBytes && end > start) break;
+      bytes += charBytes;
+      end += 1;
+      if (bytes >= minPreferredSplitBytes) {
+        if (char === "\n" && end >= 2 && codePoints[end - 2] === "\n") {
+          lastParagraphEnd = end;
+        } else if (char === "\n") {
+          lastLineEnd = end;
+        } else if (char === " " || char === "\t") {
+          lastSpaceEnd = end;
+        }
+      }
+    }
+    const splitAt =
+      end === codePoints.length
+        ? end
+        : lastParagraphEnd > start
+          ? lastParagraphEnd
+          : lastLineEnd > start
+            ? lastLineEnd
+            : lastSpaceEnd > start
+              ? lastSpaceEnd
+              : end;
+    const raw = codePoints.slice(start, splitAt).join("");
+    const cleaned = raw.trim();
+    if (cleaned.length > 0) chunks.push(cleaned);
+    start = splitAt;
+  }
+  return chunks;
+}
+
+function wrapChunkedTag(
+  keyPrefix: string,
+  tagName: string,
+  bodies: ReadonlyArray<string>,
+): ReadonlyArray<ProjectContextChunk> {
+  if (bodies.length === 0) return [];
+  if (bodies.length === 1) {
+    return [
+      {
+        key: `${keyPrefix}_01`,
+        text: `<${tagName}>\n${bodies[0]}\n</${tagName}>`,
+      },
+    ];
+  }
+  return bodies.map((body, index) => ({
+    key: `${keyPrefix}_${String(index + 1).padStart(2, "0")}`,
+    text: `<${tagName} part="${index + 1}/${bodies.length}">\n${body}\n</${tagName}>`,
+  }));
+}
+
+function sanitizePinnedLabel(label: string): string {
+  const cleaned = label.replaceAll(LINE_BREAKING, " ").replaceAll(/\s+/g, " ").trim();
+  return cleaned.length > 0 ? cleaned : "context";
+}
+
+/**
+ * Splits project instructions and pinned context entries into UTF-8 byte-bounded `appContext`
+ * chunks so every provider (including Codex's 4,000-byte entry cap) receives them intact.
+ */
+export function formatProjectContextChunks(
+  instructions: string | null | undefined,
+  pinnedContext: ReadonlyArray<ProjectPinnedContextEntry> | undefined,
+  maxBytes: number = PROJECT_CONTEXT_CHUNK_MAX_BYTES,
+): ReadonlyArray<ProjectContextChunk> {
+  const result: Array<ProjectContextChunk> = [];
+  const trimmedInstructions = instructions?.trim() ?? "";
+  if (trimmedInstructions.length > 0) {
+    const tag = "project_instructions";
+    const wrapperOverhead = byteLength(`<${tag} part="999/999">\n\n</${tag}>`);
+    const bodyBudget = Math.max(64, maxBytes - wrapperOverhead);
+    result.push(
+      ...wrapChunkedTag(
+        "t3_project_instructions",
+        tag,
+        splitUtf8Text(trimmedInstructions, bodyBudget),
+      ),
+    );
+  }
+  if (pinnedContext !== undefined && pinnedContext.length > 0) {
+    const tag = "project_pinned_context";
+    const wrapperOverhead = byteLength(`<${tag} part="999/999">\n\n</${tag}>`);
+    const bodyBudget = Math.max(64, maxBytes - wrapperOverhead);
+    const formattedEntries = pinnedContext.map(
+      (entry) => `- [${entry.kind}] ${sanitizePinnedLabel(entry.label)}: ${entry.value.trim()}`,
+    );
+    const bodies: Array<string> = [];
+    let current = "";
+    for (const entry of formattedEntries) {
+      if (byteLength(entry) > bodyBudget) {
+        if (current.length > 0) {
+          bodies.push(current);
+          current = "";
+        }
+        bodies.push(...splitUtf8Text(entry, bodyBudget));
+        continue;
+      }
+      const next = current.length === 0 ? entry : `${current}\n${entry}`;
+      if (byteLength(next) <= bodyBudget) {
+        current = next;
+      } else {
+        if (current.length > 0) bodies.push(current);
+        current = entry;
+      }
+    }
+    if (current.length > 0) bodies.push(current);
+    result.push(...wrapChunkedTag("t3_project_pinned_context", tag, bodies));
+  }
+  return result;
 }

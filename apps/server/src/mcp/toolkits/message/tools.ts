@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, RunId, ThreadId } from "@t3tools/contracts";
 import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -37,4 +37,33 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   // Claude Code defers MCP tools behind ToolSearch; Anthropic says to declare this from the first request.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
-export const MessageToolkit = Toolkit.make(SendToUserTool);
+const ReportUrgency = Schema.Literals(["info", "blocked", "needs_decision"]);
+
+const ReportToOrchestratorTool = Tool.make("t3_report_to_orchestrator", {
+  description:
+    "Report a blocker, cross-track decision, or milestone to your Project Orchestrator mid-turn.",
+  parameters: Schema.Struct({
+    message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_000)),
+    urgency: Schema.optional(ReportUrgency),
+  }),
+  success: Schema.Struct({
+    delivered: Schema.Boolean,
+    reason: Schema.optional(Schema.Literals(["unattached", "muted"])),
+    orchestratorThreadId: Schema.optional(ThreadId),
+    runId: Schema.optional(RunId),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Report to Project Orchestrator")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const MessageToolkit = Toolkit.make(SendToUserTool, ReportToOrchestratorTool);

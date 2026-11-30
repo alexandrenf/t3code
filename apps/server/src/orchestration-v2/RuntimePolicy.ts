@@ -4,6 +4,7 @@ import {
   ModelSelection,
   OrchestrationV2AppThread,
   ProjectId,
+  type ProjectPinnedContextEntry,
   ProviderInstanceId,
   RuntimeMode,
   ThreadId,
@@ -14,6 +15,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import {
+  T3_CODE_MANAGED_WORKER_INSTRUCTIONS,
+  T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { formatProjectContextChunks } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -78,6 +84,33 @@ export interface RuntimePolicyV2Shape {
 export class RuntimePolicyV2 extends Context.Service<RuntimePolicyV2, RuntimePolicyV2Shape>()(
   "t3/orchestration-v2/RuntimePolicy/RuntimePolicyV2",
 ) {}
+
+export function buildProjectAppContext(input: {
+  readonly thread: Pick<OrchestrationV2AppThread, "role" | "managedByThreadId">;
+  readonly project:
+    | {
+        readonly instructions?: string | null | undefined;
+        readonly pinnedContext?: ReadonlyArray<ProjectPinnedContextEntry> | undefined;
+      }
+    | undefined;
+}): ReadonlyArray<{ readonly key: string; readonly text: string }> {
+  const entries: Array<{ readonly key: string; readonly text: string }> = [];
+  if (input.thread.role === "orchestrator") {
+    entries.push({
+      key: "t3_project_orchestrator_role",
+      text: T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
+    });
+  } else if (input.thread.role === "worker" || input.thread.managedByThreadId != null) {
+    entries.push({
+      key: "t3_managed_worker_role",
+      text: T3_CODE_MANAGED_WORKER_INSTRUCTIONS,
+    });
+  }
+  entries.push(
+    ...formatProjectContextChunks(input.project?.instructions, input.project?.pinnedContext),
+  );
+  return entries;
+}
 
 export function providerRuntimeMode(
   runtimeMode: RuntimeMode,

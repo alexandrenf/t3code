@@ -52,6 +52,10 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import {
+  T3_CODE_MANAGED_WORKER_INSTRUCTIONS,
+  T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
@@ -347,7 +351,13 @@ export const McpToolUseCase = Schema.Struct({
   rule: Schema.optional(Schema.String),
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
-    role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
+    role: Schema.Literals([
+      "top",
+      "delegated-child",
+      "native-subagent",
+      "project-orchestrator",
+      "managed-worker",
+    ]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** The Linked environments beta is on, so T3 lists its link tools. */
@@ -990,6 +1000,14 @@ const switchedTo = (part: string) => {
   )?.[1];
 };
 
+type SampleThread = {
+  readonly title: string;
+  readonly brief: string;
+  readonly role?: "standard" | "orchestrator" | "worker";
+  managedByThreadId?: string | null;
+  orchestratorMuted?: boolean;
+};
+
 /**
  * One sample's state. ToolSearch adds loaded schemas to `tools`, like Claude Code. `shell` is the
  * history the simulator keeps consistent with; `linked`, `nextTask` and `threads` do the same for
@@ -1013,8 +1031,8 @@ type Sample = {
   readonly merged: Set<string>;
   readonly codeStore: Record<string, unknown>;
   nextTask: number;
-  /** Threads the agent launched in this sample, by id, so reading one shows its own brief. */
-  readonly threads: Map<string, { readonly title: string; readonly brief: string }>;
+  /** Threads the agent launched or seeded in this sample, by id, so list/read/manage stay consistent. */
+  readonly threads: Map<string, SampleThread>;
   /** Files T3's request_secret saved in this sample, in call order. */
   readonly secretFiles: Array<string>;
   /** Files request_secret saved for `secret: false` fields, with their labels. */
@@ -1081,7 +1099,34 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
         .find((number) => number > 0),
     codeStore: {},
     nextTask: Math.max(0, ...taskNumbers) + 1,
-    threads: new Map(),
+    threads: new Map(
+      Array.isArray(testCase.setup.world?.threads)
+        ? testCase.setup.world.threads.flatMap((entry) => {
+            if (!isRecord(entry) || typeof entry.threadId !== "string") return [];
+            const role =
+              entry.role === "standard" || entry.role === "orchestrator" || entry.role === "worker"
+                ? entry.role
+                : undefined;
+            return [
+              [
+                entry.threadId,
+                {
+                  title: typeof entry.title === "string" ? entry.title : "Thread",
+                  brief: typeof entry.brief === "string" ? entry.brief : "",
+                  ...(role === undefined ? {} : { role }),
+                  ...(entry.managedByThreadId === null ||
+                  typeof entry.managedByThreadId === "string"
+                    ? { managedByThreadId: entry.managedByThreadId }
+                    : {}),
+                  ...(typeof entry.orchestratorMuted === "boolean"
+                    ? { orchestratorMuted: entry.orchestratorMuted }
+                    : {}),
+                } satisfies SampleThread,
+              ] as const,
+            ];
+          })
+        : [],
+    ),
     secretFiles: [],
     plainFiles: [],
     secretRequests: 0,
@@ -1214,6 +1259,8 @@ export const buildMessages = (sample: Sample) => {
     native
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
+    role === "project-orchestrator" ? T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS : undefined,
+    role === "managed-worker" ? T3_CODE_MANAGED_WORKER_INSTRUCTIONS : undefined,
     context,
   ];
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
@@ -1292,6 +1339,8 @@ const PROVIDERS = [
   { providerInstanceId: "grok", models: ["grok-4.7"].map(codexModel) },
 ];
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const EVAL_CURRENT_THREAD_ID = uuid(900);
+const EVAL_ORCHESTRATOR_THREAD_ID = uuid(901);
 const DEFAULT_THREAD = {
   title: "Fix the flaky reconnect test",
   status: "idle",
@@ -1419,12 +1468,22 @@ export const t3Default = (
   input: Readonly<Record<string, unknown>>,
 ) => {
   const pr = () => pullRequest(sample.repo, input);
-  const newThread = (request: unknown, brief: unknown) => {
+  const newThread = (request: unknown, brief: unknown, managed = false) => {
     const n = sample.nextTask++;
     const title =
       isRecord(request) && typeof request.title === "string" ? request.title : "New thread";
     const text = typeof brief === "string" ? brief.trim() : "";
-    sample.threads.set(uuid(n), { title, brief: text });
+    sample.threads.set(uuid(n), {
+      title,
+      brief: text,
+      ...(managed
+        ? {
+            role: "worker" as const,
+            managedByThreadId: EVAL_CURRENT_THREAD_ID,
+            orchestratorMuted: false,
+          }
+        : {}),
+    });
     return {
       threadId: uuid(n),
       title,
@@ -1432,8 +1491,85 @@ export const t3Default = (
     };
   };
   switch (name) {
-    case "t3_thread_launch":
-      return newThread(input, input.message);
+    case "t3_thread_launch": {
+      const managed =
+        typeof input.managed === "boolean"
+          ? input.managed
+          : sample.testCase.setup.role === "project-orchestrator";
+      return newThread(input, input.message, managed);
+    }
+    case "t3_thread_manage": {
+      const threadId = valueText(input.threadId);
+      const action = valueText(input.action);
+      const existing = sample.threads.get(threadId) ?? { title: "Worker thread", brief: "" };
+      if (action === "attach") {
+        existing.managedByThreadId =
+          typeof input.orchestratorThreadId === "string"
+            ? input.orchestratorThreadId
+            : EVAL_CURRENT_THREAD_ID;
+      } else if (action === "detach") {
+        existing.managedByThreadId = null;
+      } else if (action === "mute") {
+        existing.orchestratorMuted = true;
+      } else if (action === "unmute") {
+        existing.orchestratorMuted = false;
+      }
+      sample.threads.set(threadId, existing);
+      return {
+        threadId,
+        action,
+        managedByThreadId: existing.managedByThreadId ?? null,
+        orchestratorMuted: existing.orchestratorMuted === true,
+        sequence: sample.nextTask++,
+      };
+    }
+    case "t3_thread_list": {
+      const managedOnly = input.managedByCurrentThread === true;
+      const excludeMuted =
+        (managedOnly && input.includeMuted !== true) || input.includeMuted === false;
+      const threads = [...sample.threads.entries()]
+        .filter(([, entry]) => !managedOnly || entry.managedByThreadId === EVAL_CURRENT_THREAD_ID)
+        .filter(([, entry]) => !excludeMuted || entry.orchestratorMuted !== true)
+        .map(([threadId, entry]) => ({
+          threadId,
+          title: entry.title,
+          status: entry.brief ? "running" : "idle",
+          ...(entry.role === undefined ? {} : { role: entry.role }),
+          ...(entry.managedByThreadId === undefined
+            ? {}
+            : { managedByThreadId: entry.managedByThreadId }),
+          ...(entry.orchestratorMuted === undefined
+            ? {}
+            : { orchestratorMuted: entry.orchestratorMuted }),
+        }));
+      return {
+        projectId: "project-app",
+        currentThreadId: EVAL_CURRENT_THREAD_ID,
+        threads,
+        nextCursor: null,
+        total: threads.length,
+      };
+    }
+    case "t3_report_to_orchestrator": {
+      const world = sample.testCase.setup.world;
+      const orchestratorThreadId =
+        typeof world?.managedByThreadId === "string"
+          ? world.managedByThreadId
+          : sample.testCase.setup.role === "managed-worker"
+            ? EVAL_ORCHESTRATOR_THREAD_ID
+            : null;
+      if (orchestratorThreadId === null) {
+        return { delivered: false, reason: "unattached" };
+      }
+      if (world?.orchestratorMuted === true) {
+        return { delivered: false, reason: "muted" };
+      }
+      return {
+        delivered: true,
+        orchestratorThreadId,
+        runId: `run-${sample.nextTask++}`,
+      };
+    }
     case "create_threads":
       return {
         threads: (Array.isArray(input.threads) ? input.threads : []).map((request) => {

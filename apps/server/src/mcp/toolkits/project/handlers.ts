@@ -469,6 +469,19 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             )?.supportedRuntimeModes,
           });
         }
+        const isManaged =
+          input.managed ?? (caller?.role === "orchestrator" && caller.projectId === projectId);
+        if (input.managed === true && caller === undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "managed:true requires an agent running inside a T3 thread.",
+          });
+        if (isManaged && caller !== undefined && caller.projectId !== projectId)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Managed worker threads must belong to the same project as their orchestrator.",
+          });
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
@@ -476,6 +489,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           title: input.title,
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+          ...(isManaged && caller !== undefined
+            ? { role: "worker" as const, managedByThreadId: caller.id }
+            : {}),
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
