@@ -1070,7 +1070,9 @@ function followsCurrentConversation(
   return (
     message?.delegatedCompletion !== undefined ||
     message?.followsThreadSelection === true ||
-    (message?.notification?.source.kind === "monitor" && !isBufferedProviderNotification(message))
+    (message?.notification?.source.kind === "monitor" &&
+      !isBufferedProviderNotification(message)) ||
+    message?.notification?.source.kind === "project_worker"
   );
 }
 
@@ -4605,6 +4607,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
     }
+    if (
+      command.type === "thread.metadata.update" &&
+      command.managedByThreadId !== undefined &&
+      command.managedByThreadId !== null
+    ) {
+      if (command.managedByThreadId === thread.id) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} cannot be attached to itself.`,
+        });
+      }
+      if (thread.role === "orchestrator") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Orchestrator thread ${command.threadId} cannot be attached as a managed worker.`,
+        });
+      }
+      if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Subagent or side-chat thread ${command.threadId} cannot be attached as a managed worker.`,
+        });
+      }
+      const manager = yield* projectionStore
+        .findThread(command.managedByThreadId)
+        .pipe(mapDispatchError(command));
+      if (manager !== null && (manager.role === "worker" || manager.managedByThreadId != null)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.managedByThreadId} is already a managed worker and cannot manage ${command.threadId}.`,
+        });
+      }
+    }
     if (command.type === "thread.archive" && thread.archivedAt !== null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -5276,6 +5315,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : command.regenerateTitle === false || command.title !== undefined
                 ? { titleRegeneration: null }
                 : {}),
+            ...(command.managedByThreadId !== undefined
+              ? command.managedByThreadId === null
+                ? {
+                    managedByThreadId: null,
+                    role:
+                      thread.role === "orchestrator"
+                        ? ("orchestrator" as const)
+                        : ("standard" as const),
+                    orchestratorMuted: false,
+                  }
+                : {
+                    managedByThreadId: command.managedByThreadId,
+                    role: "worker" as const,
+                    ...(command.orchestratorMuted === undefined
+                      ? {}
+                      : { orchestratorMuted: command.orchestratorMuted }),
+                  }
+              : command.orchestratorMuted === undefined
+                ? {}
+                : { orchestratorMuted: command.orchestratorMuted }),
             updatedAt: now,
           };
         }
@@ -7549,9 +7608,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       projection = applyToProjection(projection, event);
     }
-    // Background wakes, delegated completions and scheduled-task runs continue work the user
-    // already snoozed, so only a message someone actually sent ends the snooze.
+    // Background wakes, delegated completions, project worker wakes, and scheduled-task runs
+    // continue work the user already snoozed, so only a message someone actually sent ends the snooze.
+    const isProjectWorkerWake = command.notification?.source.kind === "project_worker";
     const automaticWake =
+      isProjectWorkerWake ||
       command.notification !== undefined ||
       command.delegatedCompletion !== undefined ||
       command.scheduledTaskId !== undefined;
@@ -7603,6 +7664,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);
     if (
       !isNativeMaintenanceCommand(command) &&
+      !isProjectWorkerWake &&
+      projection.thread.role !== "orchestrator" &&
       (seedsUntitledThread ||
         (command.createdBy === "user" &&
           // A draft opened by `/compact` is titled after it, so only a chosen title stays here.
