@@ -369,3 +369,42 @@ it.effect("marks only requested forks as side chats and inherits parent permissi
     assert.equal(fromDelegated.cause, "A subagent cannot start a side chat.");
   }),
 );
+
+it.effect("strips orchestrator and managed worker fields from forks and side chats", () =>
+  Effect.gen(function* () {
+    const sourceRun = makeSourceRun("completed");
+    const orchestratorSource: OrchestrationV2ThreadProjection = {
+      ...makeSourceProjection(sourceRun),
+      thread: {
+        ...makeSourceThread(),
+        role: "orchestrator",
+      },
+    };
+    const orchestratorFork = yield* planFork(sourceRun, orchestratorSource);
+    const orchestratorSideChat = yield* planFork(sourceRun, orchestratorSource, { sideChat: true });
+
+    for (const plan of [orchestratorFork, orchestratorSideChat]) {
+      assert.isUndefined(plan.targetThread.role);
+      assert.isUndefined(plan.targetThread.managedByThreadId);
+      assert.isUndefined(plan.targetThread.orchestratorMuted);
+    }
+
+    const workerSource: OrchestrationV2ThreadProjection = {
+      ...makeSourceProjection(sourceRun),
+      thread: {
+        ...makeSourceThread(),
+        role: "worker",
+        managedByThreadId: ThreadId.make("thread:project-orchestrator"),
+        orchestratorMuted: true,
+      },
+    };
+    const workerFork = yield* planFork(sourceRun, workerSource);
+    const workerSideChat = yield* planFork(sourceRun, workerSource, { sideChat: true });
+
+    for (const plan of [workerFork, workerSideChat]) {
+      assert.isUndefined(plan.targetThread.role);
+      assert.isUndefined(plan.targetThread.managedByThreadId);
+      assert.isUndefined(plan.targetThread.orchestratorMuted);
+    }
+  }),
+);

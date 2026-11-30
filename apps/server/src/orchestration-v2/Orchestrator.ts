@@ -529,6 +529,9 @@ export interface OrchestratorV2Shape {
     ReadonlyArray<ThreadId>,
     OrchestratorV2Error
   >;
+  readonly listManagedWorkers: (
+    orchestratorThreadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, OrchestratorV2Error>;
   readonly countThreads: () => Effect.Effect<number, OrchestratorV2Error>;
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
@@ -563,6 +566,11 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
   readonly streamStoredEvents: Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
+  /** Unbounded live stream from the current sequence with stored sequence numbers intact. */
+  readonly openLiveStoredEvents: () => Effect.Effect<
+    Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>,
+    OrchestratorV2Error
+  >;
   /** Events arrive projected for the wire and shared by every subscriber; never mutate them. */
   readonly streamStoredEventsFrom: (input?: {
     readonly threadId?: ThreadId;
@@ -4105,6 +4113,54 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       { concurrency: 1, discard: true },
     );
 
+  const validateWorkerBinding = Effect.fn("orchestrationV2.validateWorkerBinding")(
+    function* (input: {
+      readonly command: Pick<OrchestrationV2ServerCommand, "commandId" | "type">;
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly role: OrchestrationV2AppThread["role"];
+      readonly lineage?: OrchestrationV2AppThread["lineage"];
+      readonly managedByThreadId: ThreadId;
+    }) {
+      const reject = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: input.command.commandId,
+          commandType: input.command.type,
+          cause,
+        });
+      if (input.managedByThreadId === input.threadId) {
+        return yield* reject(`Thread ${input.threadId} cannot be attached to itself.`);
+      }
+      if (input.role === "orchestrator") {
+        return yield* reject(
+          `Orchestrator thread ${input.threadId} cannot be attached as a managed worker.`,
+        );
+      }
+      if (
+        input.lineage !== undefined &&
+        (input.lineage.relationshipToParent === "subagent" || input.lineage.sideChat === true)
+      ) {
+        return yield* reject(
+          `Subagent or side-chat thread ${input.threadId} cannot be attached as a managed worker.`,
+        );
+      }
+      const manager = yield* projectionStore
+        .findThread(input.managedByThreadId)
+        .pipe(mapDispatchError(input.command));
+      if (
+        manager === null ||
+        manager.deletedAt !== null ||
+        manager.archivedAt !== null ||
+        manager.projectId !== input.projectId ||
+        manager.role !== "orchestrator"
+      ) {
+        return yield* reject(
+          `Thread ${input.managedByThreadId} is not an active orchestrator in project ${input.projectId} and cannot manage ${input.threadId}.`,
+        );
+      }
+    },
+  );
+
   const dispatchThreadCreate = Effect.fn("orchestrationV2.dispatch.threadCreate")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -4125,6 +4181,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    if (command.managedByThreadId != null) {
+      yield* validateWorkerBinding({
+        command,
+        threadId: command.threadId,
+        projectId: command.projectId,
+        role: command.role,
+        managedByThreadId: command.managedByThreadId,
+      });
+    }
+
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const thread: OrchestrationV2AppThread = {
@@ -4134,7 +4200,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projectId: command.projectId,
       title: command.title,
       ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
-      ...(command.role === undefined ? {} : { role: command.role }),
+      ...(command.managedByThreadId != null
+        ? { role: "worker" as const }
+        : command.role === undefined
+          ? {}
+          : { role: command.role }),
       ...(command.managedByThreadId === undefined
         ? {}
         : { managedByThreadId: command.managedByThreadId }),
@@ -4612,37 +4682,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.managedByThreadId !== undefined &&
       command.managedByThreadId !== null
     ) {
-      if (command.managedByThreadId === thread.id) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.threadId} cannot be attached to itself.`,
-        });
-      }
-      if (thread.role === "orchestrator") {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Orchestrator thread ${command.threadId} cannot be attached as a managed worker.`,
-        });
-      }
-      if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Subagent or side-chat thread ${command.threadId} cannot be attached as a managed worker.`,
-        });
-      }
-      const manager = yield* projectionStore
-        .findThread(command.managedByThreadId)
-        .pipe(mapDispatchError(command));
-      if (manager !== null && (manager.role === "worker" || manager.managedByThreadId != null)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Thread ${command.managedByThreadId} is already a managed worker and cannot manage ${command.threadId}.`,
-        });
-      }
+      yield* validateWorkerBinding({
+        command,
+        threadId: thread.id,
+        projectId: thread.projectId,
+        role: thread.role,
+        lineage: thread.lineage,
+        managedByThreadId: command.managedByThreadId,
+      });
     }
     if (command.type === "thread.archive" && thread.archivedAt !== null) {
       return yield* new OrchestratorDispatchError({
@@ -5328,6 +5375,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {
                     managedByThreadId: command.managedByThreadId,
                     role: "worker" as const,
+                    guestShare: null,
                     ...(command.orchestratorMuted === undefined
                       ? {}
                       : { orchestratorMuted: command.orchestratorMuted }),
@@ -6069,6 +6117,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     const thread = projection.thread;
     if (thread.deletedAt !== null) return yield* reject("is deleted.");
+    if (thread.role === "orchestrator") {
+      return yield* reject("is a project orchestrator and cannot move to another project.");
+    }
     if (threadHasUnfinishedWork(projection)) {
       return yield* reject("still has work in progress. Finish or stop it first.");
     }
@@ -6083,6 +6134,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* reject(`does not work in ${target.value.workspaceRoot}.`);
     }
     const now = yield* DateTime.now;
+    const detachWorker =
+      command.projectId !== thread.projectId &&
+      (thread.managedByThreadId != null || thread.role === "worker");
     yield* emit(
       events,
       command,
@@ -6091,7 +6145,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       providerInstanceId: thread.providerInstanceId,
       occurredAt: now,
-      payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
+      payload: {
+        ...thread,
+        projectId: command.projectId,
+        worktreePath: null,
+        ...(detachWorker
+          ? {
+              managedByThreadId: null,
+              role: "standard" as const,
+              orchestratorMuted: false,
+            }
+          : {}),
+        updatedAt: now,
+      },
     });
   });
 
@@ -17686,6 +17752,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError(shellProjectionError));
       },
     ),
+    listManagedWorkers: Effect.fn("OrchestratorV2.listManagedWorkers")(
+      function (orchestratorThreadId) {
+        return projectionStore
+          .listManagedWorkers(orchestratorThreadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: orchestratorThreadId, cause }),
+            ),
+          );
+      },
+    ),
     countThreads: Effect.fn("OrchestratorV2.countThreads")(function () {
       return projectionStore.countThreads().pipe(Effect.mapError(shellProjectionError));
     }),
@@ -17741,6 +17818,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     ),
+    openLiveStoredEvents: () =>
+      eventSink.latestSequence().pipe(
+        Effect.map((latest) =>
+          eventSink.stream({ afterSequence: latest }).pipe(
+            Stream.mapError(
+              (cause) =>
+                new OrchestratorDomainEventStreamError({
+                  cause,
+                }),
+            ),
+          ),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorDomainEventStreamError({
+              cause,
+            }),
+        ),
+      ),
     streamStoredEventsFrom: (input) =>
       eventSink.stream({ ...input, bounded: true }).pipe(
         Stream.mapError(

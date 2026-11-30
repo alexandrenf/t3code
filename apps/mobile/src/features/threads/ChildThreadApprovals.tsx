@@ -19,6 +19,7 @@ import {
   AuthOrchestrationOperateScope,
   type RuntimeRequestId,
   type ScopedThreadRef,
+  type UserInputAttachments,
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
@@ -31,7 +32,19 @@ import Animated, {
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
-import { useProject, useThreadShell } from "../../state/entities";
+import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  composerAttachmentUploadBlockReason,
+  composerAttachmentUploadsAtom,
+  composerAttachmentsStillUploading,
+} from "../../state/composer-attachment-uploads";
+import { useProject, useServerConfigs, useThreadShell } from "../../state/entities";
+import { resolveQuestionImagePreparations } from "../../state/question-attachment-preparation";
+import {
+  questionAttachmentDraftKey,
+  questionAttachmentDraftPrefix,
+  questionAttachmentPreparationAtom,
+} from "../../state/question-attachments";
 import { useEnvironmentScope } from "../../state/session";
 import {
   childThreadApprovalsAtom,
@@ -39,6 +52,12 @@ import {
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  clearComposerDraft,
+  composerDraftsAtom,
+  questionAttachmentDraftsAtom,
+  type ComposerDraft,
+} from "../../state/use-composer-drafts";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -125,6 +144,82 @@ function ChildApproval({ entry }: { readonly entry: ChildThreadApproval }) {
   );
 }
 
+export function collectChildUserInputAttachments(input: {
+  readonly thread: ScopedThreadRef;
+  readonly requestId: RuntimeRequestId;
+  readonly questions: ReadonlyArray<Pick<ThreadUserInputQuestion, "id">>;
+  readonly composerDrafts: Readonly<Record<string, ComposerDraft>>;
+  readonly preparationCounts: Readonly<Record<string, number>>;
+}):
+  | { readonly _tag: "preparing" }
+  | { readonly _tag: "not_ready" }
+  | {
+      readonly _tag: "ready";
+      readonly attachmentsByQuestionId: UserInputAttachments | undefined;
+    } {
+  const attachmentsByQuestionId = new Map<string, UserInputAttachments[string]>();
+  for (const question of input.questions) {
+    const key = questionAttachmentDraftKey(
+      input.thread.environmentId,
+      input.thread.threadId,
+      input.requestId,
+      question.id,
+    );
+    if ((input.preparationCounts[key] ?? 0) > 0) return { _tag: "preparing" };
+    const attachments = input.composerDrafts[key]?.attachments ?? [];
+    if (attachments.length === 0) continue;
+    if (
+      attachments.some(
+        (attachment) =>
+          !attachment.uploadedAttachmentId ||
+          attachment.uploadEnvironmentId !== input.thread.environmentId,
+      )
+    ) {
+      return { _tag: "not_ready" };
+    }
+    attachmentsByQuestionId.set(
+      question.id,
+      attachments.map((attachment) => ({
+        type: attachment.type,
+        id: attachment.uploadedAttachmentId!,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+      })),
+    );
+  }
+  return {
+    _tag: "ready",
+    attachmentsByQuestionId:
+      attachmentsByQuestionId.size > 0 ? Object.fromEntries(attachmentsByQuestionId) : undefined,
+  };
+}
+
+function pruneChildUserInputAttachmentDrafts(
+  thread: ScopedThreadRef,
+  requestId: RuntimeRequestId,
+  questions: ReadonlyArray<Pick<ThreadUserInputQuestion, "id">>,
+): void {
+  const drafts = appAtomRegistry.get(composerDraftsAtom);
+  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
+  let changed = false;
+  for (const question of questions) {
+    const key = questionAttachmentDraftKey(
+      thread.environmentId,
+      thread.threadId,
+      requestId,
+      question.id,
+    );
+    resolveQuestionImagePreparations(key, null);
+    if (drafts[key]) clearComposerDraft(key);
+    if (key in counts) {
+      delete counts[key];
+      changed = true;
+    }
+  }
+  if (changed) appAtomRegistry.set(questionAttachmentPreparationAtom, counts);
+}
+
 function ChildUserInput({
   entry,
   maxHeight,
@@ -140,6 +235,14 @@ function ChildUserInput({
   const dismissUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
+  const serverConfigs = useServerConfigs();
+  const attachmentDrafts = useAtomValue(
+    questionAttachmentDraftsAtom(
+      questionAttachmentDraftPrefix(entry.thread.environmentId, entry.thread.threadId),
+    ),
+  );
+  const preparationCounts = useAtomValue(questionAttachmentPreparationAtom);
+  const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const workerShell = useThreadShell(entry.thread);
   const workerProject = useProject(
     workerShell
@@ -153,7 +256,40 @@ function ChildUserInput({
   const cardProgress = useSharedValue(1);
   const cardCoverage = useSharedValue(0);
 
-  const drafts = seedUserInputDraftAnswers(entry.userInput.questions, rawDrafts);
+  const answerDrafts = seedUserInputDraftAnswers(entry.userInput.questions, rawDrafts);
+  const drafts: Record<string, PendingUserInputDraftAnswer> = Object.fromEntries(
+    entry.userInput.questions.map((question) => {
+      const key = questionAttachmentDraftKey(
+        entry.thread.environmentId,
+        entry.thread.threadId,
+        entry.userInput.requestId,
+        question.id,
+      );
+      const attachments = attachmentDrafts[key]?.attachments ?? [];
+      const uploadInput = {
+        environmentId: entry.thread.environmentId,
+        attachments,
+        serverConfig: serverConfigs.get(entry.thread.environmentId) ?? null,
+        states: uploadStates,
+      };
+      return [
+        question.id,
+        {
+          ...answerDrafts[question.id],
+          attachmentCount: attachments.length,
+          attachmentsBlocked:
+            (attachments.length > 0 &&
+              serverConfigs.get(entry.thread.environmentId) === undefined) ||
+            (preparationCounts[key] ?? 0) > 0 ||
+            composerAttachmentsStillUploading(uploadInput) ||
+            composerAttachmentUploadBlockReason({
+              ...uploadInput,
+              connected: true,
+            }) !== null,
+        },
+      ];
+    }),
+  );
   const answers = buildPendingUserInputAnswers(entry.userInput.questions, drafts);
 
   const handleSelectOption = (
@@ -187,7 +323,26 @@ function ChildUserInput({
   };
 
   const handleSubmit = async () => {
-    if (!canRespond || responding || answers === null) return;
+    if (
+      !canRespond ||
+      responding ||
+      answers === null ||
+      entry.userInput.responseCapability === "not_resumable"
+    ) {
+      return;
+    }
+    const collected = collectChildUserInputAttachments({
+      thread: entry.thread,
+      requestId: entry.userInput.requestId,
+      questions: entry.userInput.questions,
+      composerDrafts: appAtomRegistry.get(composerDraftsAtom),
+      preparationCounts: appAtomRegistry.get(questionAttachmentPreparationAtom),
+    });
+    if (collected._tag === "preparing") return;
+    if (collected._tag === "not_ready") {
+      setError(gt("Wait for uploads to finish, or retry failed uploads."));
+      return;
+    }
     setResponding(true);
     setError(null);
     const result = await respondToUserInput({
@@ -196,9 +351,18 @@ function ChildUserInput({
         threadId: entry.thread.threadId,
         requestId: entry.userInput.requestId,
         answers,
+        ...(collected.attachmentsByQuestionId !== undefined
+          ? { attachmentsByQuestionId: collected.attachmentsByQuestionId }
+          : {}),
       },
     });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    if (result._tag === "Success") {
+      pruneChildUserInputAttachmentDrafts(
+        entry.thread,
+        entry.userInput.requestId,
+        entry.userInput.questions,
+      );
+    } else if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
       setError(
         failure instanceof Error ? failure.message : gt("Failed to submit user input response."),
@@ -219,7 +383,13 @@ function ChildUserInput({
         requestId: entry.userInput.requestId,
       },
     });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    if (result._tag === "Success") {
+      pruneChildUserInputAttachmentDrafts(
+        entry.thread,
+        entry.userInput.requestId,
+        entry.userInput.questions,
+      );
+    } else if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
       setError(
         failure instanceof Error ? failure.message : gt("Failed to dismiss user input request."),

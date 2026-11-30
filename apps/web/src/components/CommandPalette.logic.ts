@@ -944,7 +944,10 @@ export function resolveCommandPaletteProject<TProject>(
 }
 
 export function resolveOrchestratorProjectTarget<
-  TProject extends Pick<Project, "environmentId" | "id" | "isScratch" | "orchestratorThreadId">,
+  TProject extends Pick<
+    Project,
+    "environmentId" | "id" | "isScratch" | "orchestratorThreadId" | "archivedAt"
+  >,
 >(input: {
   readonly projects: ReadonlyArray<TProject>;
   readonly contextualProjectRef: {
@@ -956,6 +959,7 @@ export function resolveOrchestratorProjectTarget<
   const eligible = (project: TProject | undefined): project is TProject =>
     project !== undefined &&
     !project.isScratch &&
+    project.archivedAt == null &&
     (project.orchestratorThreadId != null || input.supportsOrchestration(project.environmentId));
 
   if (input.contextualProjectRef !== null) {

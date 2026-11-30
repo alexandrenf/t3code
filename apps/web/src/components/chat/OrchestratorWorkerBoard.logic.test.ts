@@ -1,4 +1,8 @@
-import { summarizeOrchestratorWorkers } from "@t3tools/client-runtime/project-orchestrator";
+import {
+  resolveOrchestratorWorkerStatus,
+  sortOrchestratorWorkers,
+  summarizeOrchestratorWorkers,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -89,6 +93,25 @@ describe("OrchestratorWorkerBoard.logic", () => {
     const readyB = makeThreadFixture({ id: ThreadId.make("r-b"), environmentId: envId });
     expect(buildOrchestratorSummaryItems(summarizeOrchestratorWorkers([readyA, readyB]))).toEqual([
       { status: "ready", count: 2 },
+    ]);
+  });
+
+  it("reuses client-runtime worker status resolution and sorting", () => {
+    expect(resolveOrchestratorWorkerChipStatus).toBe(resolveOrchestratorWorkerStatus);
+    expect(sortOrchestratorWorkersForBoard).toBe(sortOrchestratorWorkers);
+    const zeta = makeThreadFixture({
+      id: ThreadId.make("w-z"),
+      environmentId: envId,
+      title: "Zeta",
+    });
+    const alpha = makeThreadFixture({
+      id: ThreadId.make("w-a"),
+      environmentId: envId,
+      title: "Alpha",
+    });
+    expect(sortOrchestratorWorkersForBoard([zeta, alpha]).map((w) => w.title)).toEqual([
+      "Alpha",
+      "Zeta",
     ]);
   });
 });

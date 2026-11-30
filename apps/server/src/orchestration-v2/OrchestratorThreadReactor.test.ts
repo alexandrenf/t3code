@@ -9,6 +9,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
+  type Project,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -17,20 +18,27 @@ import {
   ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ensureProjectOrchestrator } from "../ws.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as OrchestratorThreadReactor from "./OrchestratorThreadReactor.ts";
 import * as ProjectOrchestratorLedger from "./ProjectOrchestratorLedger.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -51,13 +59,20 @@ const adapter = {
 function makeTestLayer(config: OrchestratorThreadReactor.OrchestratorThreadReactorConfig = {}) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+  const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
   const layerLedger = ProjectOrchestratorLedger.layer.pipe(Layer.provide(layerDatabase));
   const layerHarness = ProviderReplayHarness.layerWithRegistry(
     { name: "orchestrator-reactor" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   );
-  const layerCore = Layer.mergeAll(layerDatabase, layerProjection, layerLedger, layerHarness);
+  const layerCore = Layer.mergeAll(
+    layerDatabase,
+    layerProjection,
+    layerProjects,
+    layerLedger,
+    layerHarness,
+  );
   return OrchestratorThreadReactor.layerWithConfig(config).pipe(Layer.provideMerge(layerCore));
 }
 
@@ -941,5 +956,671 @@ describe("OrchestratorThreadReactor", () => {
           ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
         ),
       ),
+  );
+
+  it.effect(
+    "enforces validateWorkerBinding on both thread.create and thread.metadata.update and guards adopt-folder",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const projectStore = yield* ProjectStore.ProjectStoreV2;
+        const otherProjectId = ProjectId.make("project:orchestrator-reactor-other");
+
+        yield* projectStore.apply({
+          sequence: 1,
+          eventId: EventId.make("evt:adopt:project-1"),
+          aggregateKind: "project",
+          aggregateId: projectId,
+          type: "project.created",
+          occurredAt: nowIso,
+          commandId: CommandId.make("cmd:adopt:project-1"),
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          payload: {
+            projectId,
+            title: "Project One",
+            workspaceRoot: "/tmp/orch-one",
+            defaultModelSelection: modelSelection,
+            defaultThreadEnvMode: "local",
+            scripts: [],
+            trackedFolders: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        });
+        yield* projectStore.apply({
+          sequence: 2,
+          eventId: EventId.make("evt:adopt:project-2"),
+          aggregateKind: "project",
+          aggregateId: otherProjectId,
+          type: "project.created",
+          occurredAt: nowIso,
+          commandId: CommandId.make("cmd:adopt:project-2"),
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          payload: {
+            projectId: otherProjectId,
+            title: "Project Two",
+            workspaceRoot: "/tmp/orch-two",
+            defaultModelSelection: modelSelection,
+            defaultThreadEnvMode: "local",
+            scripts: [],
+            trackedFolders: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        });
+
+        const activeOrchId = ThreadId.make("thread:orch:validate-active");
+        const archivedOrchId = ThreadId.make("thread:orch:validate-archived");
+        const deletedOrchId = ThreadId.make("thread:orch:validate-deleted");
+        const otherProjectOrchId = ThreadId.make("thread:orch:validate-other-project");
+        const standardManagerId = ThreadId.make("thread:standard:not-orch");
+        const candidateId = ThreadId.make("thread:standard:candidate");
+
+        yield* createThread({ id: activeOrchId, title: "Active Orch", role: "orchestrator" });
+        yield* createThread({ id: archivedOrchId, title: "Archived Orch", role: "orchestrator" });
+        yield* createThread({ id: deletedOrchId, title: "Deleted Orch", role: "orchestrator" });
+        yield* createThread({ id: standardManagerId, title: "Standard Manager" });
+        yield* createThread({ id: candidateId, title: "Candidate Worker" });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create:other-project-orch"),
+          threadId: otherProjectOrchId,
+          projectId: otherProjectId,
+          title: "Other Project Orch",
+          role: "orchestrator",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("cmd:archive:validate-orch"),
+          threadId: archivedOrchId,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("cmd:delete:validate-orch"),
+          threadId: deletedOrchId,
+        });
+
+        const invalidManagers: ReadonlyArray<readonly [string, ThreadId]> = [
+          ["missing", ThreadId.make("thread:orch:does-not-exist")],
+          ["archived", archivedOrchId],
+          ["deleted", deletedOrchId],
+          ["other-project", otherProjectOrchId],
+          ["standard", standardManagerId],
+        ];
+
+        // thread.create rejects invalid managers, self-attach, and orchestrator-as-worker.
+        for (const [label, managerId] of invalidManagers) {
+          const err = yield* orchestrator
+            .dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`cmd:create-invalid:${label}`),
+              threadId: ThreadId.make(`thread:create-invalid:${label}`),
+              projectId,
+              title: `Invalid ${label}`,
+              role: "worker",
+              managedByThreadId: managerId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.flip);
+          assert.equal(err._tag, "OrchestratorDispatchError");
+        }
+
+        const selfCreateId = ThreadId.make("thread:create-self-attach");
+        const selfCreateErr = yield* orchestrator
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd:create-self-attach"),
+            threadId: selfCreateId,
+            projectId,
+            title: "Self Attach",
+            managedByThreadId: selfCreateId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.flip);
+        assert.equal(selfCreateErr._tag, "OrchestratorDispatchError");
+
+        const orchWithManagerErr = yield* orchestrator
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd:create-orch-with-manager"),
+            threadId: ThreadId.make("thread:create-orch-with-manager"),
+            projectId,
+            title: "Orch With Manager",
+            role: "orchestrator",
+            managedByThreadId: activeOrchId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.flip);
+        assert.equal(orchWithManagerErr._tag, "OrchestratorDispatchError");
+
+        // thread.metadata.update rejects all invalid managers too.
+        for (const [label, managerId] of invalidManagers) {
+          const err = yield* orchestrator
+            .dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make(`cmd:update-invalid:${label}`),
+              threadId: candidateId,
+              managedByThreadId: managerId,
+            })
+            .pipe(Effect.flip);
+          assert.equal(err._tag, "OrchestratorDispatchError");
+        }
+
+        // Valid bind + Orchestrator.listManagedWorkers returns it.
+        const movingWorkerId = ThreadId.make("thread:worker:adopt-folder");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("cmd:create-adopt-worker"),
+          threadId: movingWorkerId,
+          projectId,
+          title: "Moving Worker",
+          managedByThreadId: activeOrchId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: "/tmp/orch-two",
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("cmd:mute-adopt-worker"),
+          threadId: movingWorkerId,
+          orchestratorMuted: true,
+        });
+        assert.deepEqual(
+          (yield* orchestrator.listManagedWorkers(activeOrchId)).map((w) => w.id),
+          [movingWorkerId],
+        );
+
+        // adopt-folder rejects orchestrator threads.
+        const adoptOrchErr = yield* orchestrator
+          .dispatch({
+            type: "thread.project.adopt-folder",
+            commandId: CommandId.make("cmd:adopt-orch"),
+            threadId: activeOrchId,
+            projectId: otherProjectId,
+          })
+          .pipe(Effect.flip);
+        assert.equal(adoptOrchErr._tag, "OrchestratorDispatchError");
+
+        // adopt-folder detaches a moved worker and clears role/muted.
+        yield* orchestrator.dispatch({
+          type: "thread.project.adopt-folder",
+          commandId: CommandId.make("cmd:adopt-worker"),
+          threadId: movingWorkerId,
+          projectId: otherProjectId,
+        });
+        const adopted = yield* projections.getThread(movingWorkerId);
+        assert.equal(adopted.projectId, otherProjectId);
+        assert.isNull(adopted.managedByThreadId ?? null);
+        assert.equal(adopted.role, "standard");
+        assert.isFalse(adopted.orchestratorMuted);
+        assert.deepEqual(yield* orchestrator.listManagedWorkers(activeOrchId), []);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "tracks real event sequences via start(), deduplicates repeated runs/requests, and never drops back-to-back flushes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const flushed = yield* Queue.unbounded<void>();
+        const enqueued = yield* Queue.unbounded<void>();
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (...args) => {
+              end(...args);
+              if (span.name === "OrchestratorThreadReactor.flushBatch") {
+                Queue.offerUnsafe(flushed, undefined);
+              } else if (span.name === "OrchestratorThreadReactor.enqueueMilestone") {
+                Queue.offerUnsafe(enqueued, undefined);
+              }
+            };
+            return span;
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const eventSink = yield* EventSink.EventSinkV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const ledger = yield* ProjectOrchestratorLedger.ProjectOrchestratorLedger;
+          const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+
+          const orchId = ThreadId.make("thread:orch:stream-dedup");
+          const workerId = ThreadId.make("thread:worker:stream-dedup");
+          yield* createThread({ id: orchId, title: "Stream Orch", role: "orchestrator" });
+          yield* createThread({
+            id: workerId,
+            title: "Stream Worker",
+            role: "worker",
+            managedByThreadId: orchId,
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* reactor.start();
+              const now = yield* DateTime.now;
+              const run1Id = RunId.make("run:stream:1");
+              yield* eventSink.write({
+                events: [
+                  makeRunEvent({
+                    threadId: workerId,
+                    runId: run1Id,
+                    ordinal: 1,
+                    status: "completed",
+                    occurredAt: now,
+                  }),
+                ],
+              });
+              yield* Queue.take(enqueued);
+              yield* TestClock.adjust(Duration.millis(50));
+              yield* Queue.take(flushed);
+
+              const entryAfterRun1 = yield* ledger.getEntry(orchId, workerId);
+              assert.isNotNull(entryAfterRun1);
+              assert.equal(entryAfterRun1?.lastWokenRunId, run1Id);
+              assert.isAbove(entryAfterRun1?.lastWokenSequence ?? 0, 0);
+              assert.equal(entryAfterRun1?.consecutiveAutoTurns, 1);
+
+              // Re-emitting the same terminal run must not re-wake or increment consecutiveAutoTurns.
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerId,
+                  runId: run1Id,
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt: yield* DateTime.now,
+                }),
+                (entryAfterRun1?.lastWokenSequence ?? 0) + 1,
+              );
+              yield* TestClock.adjust(Duration.millis(50));
+              const entryAfterDupRun = yield* ledger.getEntry(orchId, workerId);
+              assert.equal(entryAfterDupRun?.consecutiveAutoTurns, 1);
+              assert.equal((yield* projections.getThreadProjection(orchId)).messages.length, 1);
+
+              // Re-emitting the same pending runtime request must not double-count consecutiveAutoTurns.
+              const reqId = RuntimeRequestId.make("req:stream:dup-1");
+              const reqEvent: OrchestrationV2DomainEvent = {
+                id: EventId.make("evt:req:dup-1"),
+                type: "runtime-request.updated",
+                threadId: workerId,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  id: reqId,
+                  nodeId: NodeId.make("node:req:dup-1"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: yield* DateTime.now,
+                  resolvedAt: null,
+                },
+              };
+              yield* projections.apply(reqEvent);
+              yield* reactor.handle(reqEvent, 99);
+              yield* reactor.handle({ ...reqEvent, id: EventId.make("evt:req:dup-2") }, 100);
+              const entryAfterDupReq = yield* ledger.getEntry(orchId, workerId);
+              assert.equal(entryAfterDupReq?.consecutiveAutoTurns, 2);
+
+              // Back-to-back flushes right after previous flush completes must never drop a wakeup.
+              for (let i = 2; i <= 5; i += 1) {
+                yield* reactor.handle(
+                  makeRunEvent({
+                    threadId: workerId,
+                    runId: RunId.make(`run:stream:${i}`),
+                    ordinal: i,
+                    status: "completed",
+                    occurredAt: yield* DateTime.now,
+                  }),
+                  100 + i,
+                );
+                yield* TestClock.adjust(Duration.millis(50));
+                yield* Queue.take(flushed);
+              }
+              const entryAfterBurst = yield* ledger.getEntry(orchId, workerId);
+              assert.equal(entryAfterBurst?.lastWokenRunId, RunId.make("run:stream:5"));
+              assert.equal(entryAfterBurst?.consecutiveAutoTurns, 6);
+            }),
+          );
+        }).pipe(
+          Effect.provide(makeTestLayer({ coalesceWindowMs: 25, maxConsecutiveAutoTurns: 10 })),
+          Effect.withTracer(tracer),
+        );
+      }),
+  );
+
+  it.effect(
+    "cleans up ledger, pending queues, and notablePrStates on rebind, detach, worker delete, and orchestrator delete",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { queue: flushed, tracer } = yield* makeSpanQueue(
+          "OrchestratorThreadReactor.flushBatch",
+        );
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const ledger = yield* ProjectOrchestratorLedger.ProjectOrchestratorLedger;
+          const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+
+          const orchA = ThreadId.make("thread:orch:cleanup-a");
+          const orchB = ThreadId.make("thread:orch:cleanup-b");
+          const worker1 = ThreadId.make("thread:worker:cleanup-1");
+          const worker2 = ThreadId.make("thread:worker:cleanup-2");
+
+          yield* createThread({ id: orchA, title: "Orch A", role: "orchestrator" });
+          yield* createThread({ id: orchB, title: "Orch B", role: "orchestrator" });
+          yield* createThread({
+            id: worker1,
+            title: "Worker 1",
+            role: "worker",
+            managedByThreadId: orchA,
+          });
+          yield* createThread({
+            id: worker2,
+            title: "Worker 2",
+            role: "worker",
+            managedByThreadId: orchA,
+          });
+
+          // Flush a failing PR milestone on worker1 -> records ledger(orchA, worker1) + notablePrStates.
+          yield* reactor.handle({
+            id: EventId.make("evt:cleanup:pr-fail-a"),
+            type: "thread.pull-request-link-updated",
+            threadId: worker1,
+            occurredAt: yield* DateTime.now,
+            payload: makePullRequestLink(11, "open", "failing"),
+          });
+          yield* TestClock.adjust(Duration.millis(1_000));
+          yield* Queue.take(flushed);
+          assert.isNotNull(yield* ledger.getEntry(orchA, worker1));
+
+          // Queue another pending milestone for worker1 under orchA, then rebind worker1 -> orchB before flush.
+          yield* reactor.handle(
+            makeRunEvent({
+              threadId: worker1,
+              runId: RunId.make("run:cleanup:pending-a"),
+              ordinal: 1,
+              status: "completed",
+              occurredAt: yield* DateTime.now,
+            }),
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("cmd:cleanup:rebind-w1"),
+            threadId: worker1,
+            managedByThreadId: orchB,
+          });
+          yield* reactor.handle({
+            id: EventId.make("evt:cleanup:rebind-w1"),
+            type: "thread.metadata-updated",
+            threadId: worker1,
+            occurredAt: yield* DateTime.now,
+            payload: yield* projections.getThread(worker1),
+          });
+
+          // Old ledger row (orchA, worker1) is gone and orchA gets no second wake when timer expires.
+          assert.isNull(yield* ledger.getEntry(orchA, worker1));
+          yield* TestClock.adjust(Duration.millis(1_000));
+          assert.equal((yield* projections.getThreadProjection(orchA)).messages.length, 1);
+
+          // Because notablePrStates was pruned on rebind, orchB observes the failing PR fresh.
+          yield* reactor.handle({
+            id: EventId.make("evt:cleanup:pr-fail-b"),
+            type: "thread.pull-request-link-updated",
+            threadId: worker1,
+            occurredAt: yield* DateTime.now,
+            payload: makePullRequestLink(11, "open", "failing"),
+          });
+          yield* TestClock.adjust(Duration.millis(1_000));
+          yield* Queue.take(flushed);
+          assert.equal((yield* projections.getThreadProjection(orchB)).messages.length, 1);
+          assert.isNotNull(yield* ledger.getEntry(orchB, worker1));
+
+          // Title rename on worker1 while still bound to orchB must NOT clear ledger(orchB, worker1).
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("cmd:cleanup:rename-w1"),
+            threadId: worker1,
+            title: "Worker 1 Renamed",
+          });
+          yield* reactor.handle({
+            id: EventId.make("evt:cleanup:rename-w1"),
+            type: "thread.metadata-updated",
+            threadId: worker1,
+            occurredAt: yield* DateTime.now,
+            payload: yield* projections.getThread(worker1),
+          });
+          assert.isNotNull(yield* ledger.getEntry(orchB, worker1));
+
+          // Deleting orchA clears ledger rows for orchA (including worker2).
+          yield* reactor.handle(
+            makeRunEvent({
+              threadId: worker2,
+              runId: RunId.make("run:cleanup:w2"),
+              ordinal: 1,
+              status: "completed",
+              occurredAt: yield* DateTime.now,
+            }),
+          );
+          yield* TestClock.adjust(Duration.millis(1_000));
+          yield* Queue.take(flushed);
+          assert.isNotNull(yield* ledger.getEntry(orchA, worker2));
+
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("cmd:cleanup:delete-orch-a"),
+            threadId: orchA,
+          });
+          yield* reactor.handle({
+            id: EventId.make("evt:cleanup:delete-orch-a"),
+            type: "thread.deleted",
+            threadId: orchA,
+            occurredAt: yield* DateTime.now,
+            payload: { deletedAt: yield* DateTime.now },
+          });
+          assert.isNull(yield* ledger.getEntry(orchA, worker2));
+
+          // Deleting worker1 clears ledger(orchB, worker1).
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("cmd:cleanup:delete-w1"),
+            threadId: worker1,
+          });
+          yield* reactor.handle({
+            id: EventId.make("evt:cleanup:delete-w1"),
+            type: "thread.deleted",
+            threadId: worker1,
+            occurredAt: yield* DateTime.now,
+            payload: { deletedAt: yield* DateTime.now },
+          });
+          assert.isNull(yield* ledger.getEntry(orchB, worker1));
+        }).pipe(
+          Effect.provide(makeTestLayer({ coalesceWindowMs: 1_000 })),
+          Effect.withTracer(tracer),
+        );
+      }),
+  );
+
+  it.effect(
+    "ensureProjectOrchestrator serializes concurrent callers across sessions and safely rolls over workers + archives old orchestrator",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const lock = yield* KeyedLock.make<ProjectId>();
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+        let projectState: Project = {
+          id: projectId,
+          title: "Concurrency Project",
+          workspaceRoot: "/tmp/concurrency-project",
+          repositoryIdentity: null,
+          faviconPath: null,
+          defaultModelSelection: modelSelection,
+          defaultThreadEnvMode: "local",
+          autoPull: true,
+          projectIcon: null,
+          scripts: [],
+          trackedFolders: [],
+          orchestratorThreadId: null,
+          instructions: null,
+          pinnedContext: [],
+          pinnedAt: null,
+          archivedAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+        };
+
+        const launchStarted = yield* Deferred.make<void>();
+        const releaseLaunch = yield* Deferred.make<void>();
+        let launchCount = 0;
+        let uuidSeq = 0;
+        const interrupted: Array<ThreadId> = [];
+
+        const deps = {
+          lock,
+          projectService: {
+            getById: (id: ProjectId) =>
+              Effect.succeed(id === projectId ? Option.some(projectState) : Option.none()),
+            update: (input: { readonly orchestratorThreadId?: ThreadId | null }) =>
+              Effect.sync(() => {
+                if (input.orchestratorThreadId !== undefined) {
+                  projectState = {
+                    ...projectState,
+                    orchestratorThreadId: input.orchestratorThreadId,
+                  };
+                }
+                return projectState;
+              }),
+          },
+          threadManagement: {
+            getThreadShell: orchestrator.getThreadShell,
+            dispatch: orchestrator.dispatch,
+            interruptThread: (input: { readonly threadId: ThreadId }) =>
+              Effect.sync(() => {
+                interrupted.push(input.threadId);
+                return { type: "no_active_run" as const };
+              }),
+          },
+          orchestrationEngine: {
+            listManagedWorkers: orchestrator.listManagedWorkers,
+          },
+          providerRegistry: {
+            getProviders: Effect.succeed([]),
+          },
+          threadLaunch: {
+            launch: (input: { readonly title: string }) =>
+              Effect.gen(function* () {
+                launchCount += 1;
+                const current = launchCount;
+                if (current === 1) {
+                  yield* Deferred.succeed(launchStarted, undefined);
+                  yield* Deferred.await(releaseLaunch);
+                }
+                const threadId = ThreadId.make(`thread:orch:ensured-${current}`);
+                yield* createThread({ id: threadId, title: input.title, role: "orchestrator" });
+                return {
+                  threadId,
+                  projectId,
+                  runId: null,
+                  messageId: null,
+                  workspaceRoot: projectState.workspaceRoot,
+                  worktreePath: null,
+                  branch: null,
+                } as never;
+              }),
+          },
+          random: {
+            uuidV4: () => Effect.sync(() => `uuid-${++uuidSeq}`),
+          },
+        };
+
+        // Two concurrent calls share the server-wide lock: only one orchestrator is launched.
+        const firstFiber = yield* Effect.forkChild(ensureProjectOrchestrator({ projectId }, deps));
+        yield* Deferred.await(launchStarted);
+        const secondFiber = yield* Effect.forkChild(ensureProjectOrchestrator({ projectId }, deps));
+        yield* Deferred.succeed(releaseLaunch, undefined);
+
+        const first = yield* Fiber.join(firstFiber);
+        const second = yield* Fiber.join(secondFiber);
+        assert.equal(launchCount, 1);
+        assert.isTrue(first.created);
+        assert.isFalse(second.created);
+        assert.equal(second.threadId, first.threadId);
+
+        // Attach a worker to orch-1, then rollover with freshSession: true.
+        const workerId = ThreadId.make("thread:worker:rollover-1");
+        yield* createThread({
+          id: workerId,
+          title: "Active Worker",
+          role: "worker",
+          managedByThreadId: first.threadId,
+        });
+
+        const rolledOver = yield* ensureProjectOrchestrator(
+          { projectId, freshSession: true },
+          deps,
+        );
+        assert.isTrue(rolledOver.created);
+        assert.notEqual(rolledOver.threadId, first.threadId);
+        assert.equal(projectState.orchestratorThreadId, rolledOver.threadId);
+        assert.equal(
+          (yield* projections.getThread(workerId)).managedByThreadId,
+          rolledOver.threadId,
+        );
+        assert.deepEqual(interrupted, [first.threadId]);
+        assert.isNotNull((yield* projections.getThread(first.threadId)).archivedAt);
+
+        // Corrupt binding (pointing to a non-orchestrator thread) is not reused.
+        const nonOrchId = ThreadId.make("thread:standard:not-an-orch");
+        yield* createThread({ id: nonOrchId, title: "Plain Thread" });
+        projectState = { ...projectState, orchestratorThreadId: nonOrchId };
+        const repaired = yield* ensureProjectOrchestrator({ projectId }, deps);
+        assert.isTrue(repaired.created);
+        assert.notEqual(repaired.threadId, nonOrchId);
+        // Plain non-orchestrator thread must NOT be archived during repair.
+        assert.isNull((yield* projections.getThread(nonOrchId)).archivedAt);
+      }).pipe(Effect.provide(makeTestLayer())),
   );
 });

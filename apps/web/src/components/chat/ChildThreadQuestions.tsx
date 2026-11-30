@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import {
   buildPendingUserInputAnswers,
   isPendingUserInputOptionSelected,
@@ -15,14 +16,17 @@ import {
   type ChildThreadUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useRightPanelStore } from "../../rightPanelStore";
+import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadUserInputsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 
@@ -35,21 +39,36 @@ function ChildQuestion({
 }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
+  const dismiss = useAtomCommand(threadEnvironment.dismissUserInput, { reportFailure: false });
+  const childShell = useQuietThreadShell(entry.thread);
+  const childKind = sideThreadKindOf(childShell);
+  const navigate = useNavigate();
   const gt = useGT();
   const [draftAnswers, setDraftAnswers] = useState<Record<string, PendingUserInputDraftAnswer>>(
     () => seedUserInputDraftAnswers(entry.userInput.questions, {}),
   );
   const [responding, setResponding] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { userInput } = entry;
 
   const isLive = userInput.responseCapability !== "not_resumable";
+  const isBusy = responding || dismissing;
   const resolvedAnswers = buildPendingUserInputAnswers(userInput.questions, draftAnswers);
-  const canOpenWorker =
-    parentRef !== null && parentRef.environmentId === entry.thread.environmentId;
+
+  const handleOpenChild = () => {
+    if (parentRef !== null && parentRef.environmentId === entry.thread.environmentId) {
+      useRightPanelStore.getState().openThread(parentRef, entry.thread.threadId);
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(entry.thread),
+    });
+  };
 
   const handleSubmit = async () => {
-    if (!canRespond || !isLive || responding || resolvedAnswers === null) return;
+    if (!canRespond || !isLive || isBusy || resolvedAnswers === null) return;
     setResponding(true);
     setError(null);
     const result = await respond({
@@ -67,6 +86,24 @@ function ChildQuestion({
     setResponding(false);
   };
 
+  const handleDismiss = async () => {
+    if (!canRespond || !userInput.dismissible || isBusy) return;
+    setDismissing(true);
+    setError(null);
+    const result = await dismiss({
+      environmentId: entry.thread.environmentId,
+      input: {
+        threadId: entry.thread.threadId,
+        requestId: userInput.requestId,
+      },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const failure = squashAtomCommandFailure(result);
+      setError(failure instanceof Error ? failure.message : gt("Failed to dismiss question."));
+    }
+    setDismissing(false);
+  };
+
   return (
     <section
       aria-label={gt("Question from {title}", { title: entry.title })}
@@ -79,19 +116,16 @@ function ChildQuestion({
             Question from <Var>{entry.title}</Var>
           </T>
         </p>
-        {canOpenWorker ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={() =>
-              useRightPanelStore.getState().openThread(parentRef, entry.thread.threadId)
-            }
-          >
-            <ExternalLinkIcon aria-hidden />
+        <Button type="button" size="xs" variant="ghost" onClick={handleOpenChild}>
+          <ExternalLinkIcon aria-hidden />
+          {childKind === "worker" ? (
             <T>Open worker</T>
-          </Button>
-        ) : null}
+          ) : childKind === "side-chat" ? (
+            <T>Open side chat</T>
+          ) : (
+            <T>Open subagent</T>
+          )}
+        </Button>
       </div>
       <div className="flex flex-col gap-3">
         {userInput.questions.map((question) => {
@@ -115,7 +149,7 @@ function ChildQuestion({
                         type="button"
                         size="xs"
                         variant={selected ? "default" : "outline"}
-                        disabled={!canRespond || !isLive || responding}
+                        disabled={!canRespond || !isLive || isBusy}
                         onClick={() =>
                           setDraftAnswers((current) => ({
                             ...current,
@@ -138,7 +172,7 @@ function ChildQuestion({
                   size="sm"
                   aria-label={question.question}
                   placeholder={gt("Type an answer…")}
-                  disabled={!canRespond || !isLive || responding}
+                  disabled={!canRespond || !isLive || isBusy}
                   value={draft?.customAnswer ?? ""}
                   onChange={(event) =>
                     setDraftAnswers((current) => ({
@@ -173,11 +207,22 @@ function ChildQuestion({
           type="button"
           size="xs"
           variant="default"
-          disabled={!canRespond || !isLive || responding || resolvedAnswers === null}
+          disabled={!canRespond || !isLive || isBusy || resolvedAnswers === null}
           onClick={() => void handleSubmit()}
         >
           {responding ? <T>Sending…</T> : <T>Send answer</T>}
         </Button>
+        {userInput.dismissible ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!canRespond || isBusy}
+            onClick={() => void handleDismiss()}
+          >
+            {dismissing ? <T>Dismissing…</T> : <T>Dismiss</T>}
+          </Button>
+        ) : null}
       </div>
       {error !== null ? (
         <p role="alert" className="mt-2 text-destructive">

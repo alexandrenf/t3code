@@ -586,6 +586,49 @@ export interface ProviderAdapterV2EnsureThreadInput {
   readonly forceNewNativeThread?: boolean;
 }
 
+export interface ProviderAdapterV2AppContextEntry {
+  readonly key: string;
+  readonly text: string;
+  /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
+  readonly updatedAt?: string;
+  readonly kind?: "application" | "untrusted";
+}
+
+export function formatProviderAppContextEntry(entry: ProviderAdapterV2AppContextEntry): string {
+  const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
+  const tag = entry.kind === "application" ? entry.key : `external_${entry.key}`;
+  return `<${tag}${updatedAt}>${entry.text}</${tag}>`;
+}
+
+export function unsentProviderAppContext(
+  appContext: ReadonlyArray<ProviderAdapterV2AppContextEntry> | undefined,
+  seen: ReadonlyMap<string, string> | undefined,
+  skip = false,
+): ReadonlyArray<ProviderAdapterV2AppContextEntry> {
+  if (skip || appContext === undefined || appContext.length === 0) return [];
+  return appContext.filter((entry) => seen?.get(entry.key) !== entry.text);
+}
+
+export function mergeProviderAppContext(
+  base: ReadonlyMap<string, string> | undefined,
+  entries: ReadonlyArray<ProviderAdapterV2AppContextEntry>,
+): ReadonlyMap<string, string> {
+  const merged = new Map(base);
+  for (const entry of entries) {
+    merged.set(entry.key, entry.text);
+  }
+  return merged;
+}
+
+export function prependProviderAppContext(
+  entries: ReadonlyArray<ProviderAdapterV2AppContextEntry>,
+  text: string,
+): string {
+  if (entries.length === 0) return text;
+  const formatted = entries.map(formatProviderAppContextEntry).join("\n");
+  return text.length > 0 ? `${formatted}\n\n${text}` : formatted;
+}
+
 export interface ProviderAdapterV2TurnInput {
   readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
@@ -604,12 +647,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
-  readonly appContext?: ReadonlyArray<{
-    readonly key: string;
-    readonly text: string;
-    /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
-    readonly updatedAt?: string;
-  }>;
+  readonly appContext?: ReadonlyArray<ProviderAdapterV2AppContextEntry>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<

@@ -476,6 +476,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "managed:true requires an agent running inside a T3 thread.",
           });
+        if (
+          input.managed === true &&
+          caller !== undefined &&
+          (caller.role === "worker" || caller.managedByThreadId != null)
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "A managed worker thread cannot launch nested managed worker threads.",
+          });
         if (isManaged && caller !== undefined && caller.projectId !== projectId)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",

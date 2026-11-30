@@ -125,6 +125,15 @@ export function OrchestratorWorkerStrip(props: {
     });
   };
 
+  const openInstructions = () => {
+    void Haptics.selectionAsync();
+    Keyboard.dismiss();
+    navigation.navigate("SettingsProjectInstructions", {
+      environmentId: String(props.environmentId),
+      projectId: String(props.projectId),
+    });
+  };
+
   const handleFreshSession = () => {
     if (freshSessionBusy || !props.canOperateThread) return;
     Dialog.confirm({
@@ -232,29 +241,47 @@ export function OrchestratorWorkerStrip(props: {
             })}
           </View>
         </ScrollView>
-        {props.canOperateThread ? (
+        <View className="flex-row items-center gap-1.5">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Start fresh orchestrator session")}
-            disabled={freshSessionBusy}
-            onPress={handleFreshSession}
-            className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
+            accessibilityLabel={gt("Project instructions")}
+            onPress={openInstructions}
+            className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70"
           >
-            {freshSessionBusy ? (
-              <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-            ) : (
-              <SymbolView
-                name="arrow.clockwise"
-                size={11}
-                tintColorClassName="accent-foreground-muted"
-                type="monochrome"
-              />
-            )}
+            <SymbolView
+              name="doc.text"
+              size={11}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
             <Text className="text-xs font-t3-medium text-foreground-secondary">
-              <T>Fresh session</T>
+              <T>Instructions</T>
             </Text>
           </Pressable>
-        ) : null}
+          {props.canOperateThread ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Start fresh orchestrator session")}
+              disabled={freshSessionBusy}
+              onPress={handleFreshSession}
+              className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
+            >
+              {freshSessionBusy ? (
+                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+              ) : (
+                <SymbolView
+                  name="arrow.clockwise"
+                  size={11}
+                  tintColorClassName="accent-foreground-muted"
+                  type="monochrome"
+                />
+              )}
+              <Text className="text-xs font-t3-medium text-foreground-secondary">
+                <T>Fresh session</T>
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
       {model.workers.length > 0 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>

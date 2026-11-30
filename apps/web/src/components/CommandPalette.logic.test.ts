@@ -1028,4 +1028,36 @@ describe("resolveOrchestratorProjectTarget", () => {
       }),
     ).toBeNull();
   });
+
+  it("excludes archived projects from both contextual and fallback orchestrator targets", () => {
+    const archived = {
+      environmentId: localEnv,
+      id: ProjectId.make("archived-app"),
+      orchestratorThreadId: ThreadId.make("orch-archived"),
+      archivedAt: "2026-08-01T00:00:00.000Z",
+    };
+    const active = {
+      environmentId: localEnv,
+      id: ProjectId.make("active-app"),
+      orchestratorThreadId: null,
+      archivedAt: null,
+    };
+    const supports = () => true;
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [archived, active],
+        contextualProjectRef: { environmentId: localEnv, projectId: archived.id },
+        supportsOrchestration: supports,
+      }),
+    ).toBe(active);
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [archived],
+        contextualProjectRef: { environmentId: localEnv, projectId: archived.id },
+        supportsOrchestration: supports,
+      }),
+    ).toBeNull();
+  });
 });

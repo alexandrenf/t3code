@@ -883,6 +883,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
+  readonly projectOrchestrationSupported?: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly reorderSupported?: boolean;
   readonly onMoveThread?: (
@@ -1229,9 +1230,24 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const orchestratorMenuItems = useMemo<MenuAction[]>(
     () =>
       onAttachToOrchestrator || onDetachFromOrchestrator || onSetOrchestratorMuted
-        ? buildOrchestratorThreadMenuActions({ thread }, m)
+        ? buildOrchestratorThreadMenuActions(
+            {
+              thread,
+              projectOrchestrationSupported: props.projectOrchestrationSupported === true,
+              isScratchProject: props.project?.isScratch === true,
+            },
+            m,
+          )
         : [],
-    [m, onAttachToOrchestrator, onDetachFromOrchestrator, onSetOrchestratorMuted, thread],
+    [
+      m,
+      onAttachToOrchestrator,
+      onDetachFromOrchestrator,
+      onSetOrchestratorMuted,
+      props.project?.isScratch,
+      props.projectOrchestrationSupported,
+      thread,
+    ],
   );
   const menuActions = useMemo<MenuAction[]>(() => {
     const nested = Platform.OS === "ios";

@@ -20,9 +20,12 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as RuntimePolicy from "./RuntimePolicy.ts";
 
 const yieldToRuntime = Effect.yieldNow.pipe(
   Effect.andThen(
@@ -125,6 +128,8 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+    const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -448,10 +453,39 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const appContext = yield* McpAppModelContext.forProvider(
+          const threadShell = yield* projections
+            .getThreadShell(input.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const projectRecord =
+            threadShell === null
+              ? undefined
+              : Option.isSome(projectService)
+                ? yield* projectService.value
+                    .getById(threadShell.projectId, { includeDeleted: true })
+                    .pipe(
+                      Effect.map(Option.getOrUndefined),
+                      Effect.orElseSucceed(() => undefined),
+                    )
+                : Option.isSome(projectStore)
+                  ? yield* projectStore.value
+                      .get(threadShell.projectId, { includeDeleted: true })
+                      .pipe(
+                        Effect.map(Option.getOrUndefined),
+                        Effect.orElseSucceed(() => undefined),
+                      )
+                  : undefined;
+          const projectAppContext =
+            threadShell === null
+              ? []
+              : RuntimePolicy.buildProjectAppContext({
+                  thread: threadShell,
+                  project: projectRecord,
+                });
+          const mcpAppContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
           );
+          const appContext = [...projectAppContext, ...mcpAppContext];
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

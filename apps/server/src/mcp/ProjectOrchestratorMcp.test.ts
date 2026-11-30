@@ -23,6 +23,12 @@ import {
   formatProjectContextChunks,
   PROJECT_CONTEXT_CHUNK_MAX_BYTES,
 } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  formatProviderAppContextEntry,
+  mergeProviderAppContext,
+  prependProviderAppContext,
+  unsentProviderAppContext,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -206,20 +212,54 @@ it("builds project appContext only when role or project context applies", () => 
     "t3_project_orchestrator_role",
     "t3_project_instructions_01",
   ]);
+  expect(orchestratorCtx.every((entry) => entry.kind === "application")).toBe(true);
 
   const workerCtx = RuntimePolicy.buildProjectAppContext({
     thread: { role: "worker", managedByThreadId: orchestratorThreadId },
     project: undefined,
   });
   expect(workerCtx.map((entry) => entry.key)).toEqual(["t3_managed_worker_role"]);
+  expect(workerCtx[0]?.kind).toBe("application");
+
+  expect(
+    formatProviderAppContextEntry({
+      key: "t3_project_orchestrator_role",
+      text: "Role text",
+      kind: "application",
+    }),
+  ).toBe("<t3_project_orchestrator_role>Role text</t3_project_orchestrator_role>");
+  expect(
+    formatProviderAppContextEntry({
+      key: "mcp_app_1",
+      text: "Untrusted note",
+      updatedAt: "2026-06-21T00:00:00.000Z",
+    }),
+  ).toBe(
+    '<external_mcp_app_1 updated_at="2026-06-21T00:00:00.000Z">Untrusted note</external_mcp_app_1>',
+  );
+  const firstUnsent = unsentProviderAppContext(orchestratorCtx, undefined);
+  const delivered = mergeProviderAppContext(undefined, firstUnsent);
+  expect(unsentProviderAppContext(orchestratorCtx, delivered)).toEqual([]);
+  expect(unsentProviderAppContext(orchestratorCtx, undefined, true)).toEqual([]);
+  expect(prependProviderAppContext(firstUnsent.slice(1), "Hello")).toContain(
+    "<t3_project_instructions_01>",
+  );
 });
 
 it.effect(
   "t3_thread_launch defaults managed=true from an orchestrator thread and honors explicit opt-out",
   () => {
     const launches: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+    const projectUpdates: Array<Record<string, unknown>> = [];
     const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
       [orchestratorThreadId, makeShell(orchestratorThreadId, { role: "orchestrator" })],
+      [
+        workerThreadId,
+        makeShell(workerThreadId, {
+          role: "worker",
+          managedByThreadId: orchestratorThreadId,
+        }),
+      ],
       [standardThreadId, makeShell(standardThreadId)],
     ]);
     const project = makeProject();
@@ -246,12 +286,14 @@ it.effect(
       Layer.provide(
         Layer.mock(ProjectService.ProjectService)({
           getById: (id) => Effect.succeed(id === projectId ? Option.some(project) : Option.none()),
-          update: (input) =>
-            Effect.succeed({
+          update: (input) => {
+            projectUpdates.push(input as unknown as Record<string, unknown>);
+            return Effect.succeed({
               ...project,
               ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
               ...(input.pinnedContext === undefined ? {} : { pinnedContext: input.pinnedContext }),
-            }),
+            });
+          },
         }),
       ),
       Layer.provide(
@@ -320,6 +362,25 @@ it.effect(
       );
       expect(declaredFailure(outsideManaged)).toMatchObject({ code: "invalid_request" });
 
+      const nestedWorkerManaged = yield* callTool(
+        server,
+        "t3_thread_launch",
+        { title: "Nested worker", managed: true },
+        makeScope(workerThreadId),
+      );
+      expect(declaredFailure(nestedWorkerManaged)).toMatchObject({ code: "invalid_request" });
+
+      const launchTool = server.tools.find(({ tool }) => tool.name === "t3_thread_launch")?.tool;
+      const launchProps = (
+        launchTool?.inputSchema as { properties?: Record<string, { description?: string }> }
+      )?.properties;
+      expect(launchProps?.managed?.description).toContain("Attach as a managed worker");
+
+      const updateTool = server.tools.find(({ tool }) => tool.name === "t3_project_update")?.tool;
+      const updateProps = (updateTool?.inputSchema as { properties?: Record<string, unknown> })
+        ?.properties;
+      expect(updateProps).not.toHaveProperty("orchestratorThreadId");
+
       const readProject = yield* callTool(
         server,
         "t3_project_read",
@@ -332,6 +393,21 @@ it.effect(
         instructions: project.instructions,
         pinnedContext: project.pinnedContext,
       });
+
+      const rejectedHijack = yield* Effect.flip(
+        callTool(
+          server,
+          "t3_project_update",
+          {
+            projectId,
+            orchestratorThreadId: standardThreadId,
+            instructions: "Hijack attempt",
+          },
+          makeScope(orchestratorThreadId),
+        ),
+      );
+      expect(rejectedHijack).toMatchObject({ _tag: "InvalidParams" });
+      expect(projectUpdates).toHaveLength(0);
 
       const updatedProject = yield* callTool(
         server,
@@ -356,6 +432,8 @@ it.effect(
         instructions: "Updated rules",
         pinnedContext: [{ id: "pin-2", kind: "url", label: "Spec" }],
       });
+      expect(projectUpdates).toHaveLength(1);
+      expect(projectUpdates[0]).not.toHaveProperty("orchestratorThreadId");
     }).pipe(Effect.provide(layer));
   },
 );
@@ -364,8 +442,44 @@ it.effect(
   "t3_thread_manage attaches/detaches/mutes/unmutes and t3_thread_list filters managed workers",
   () => {
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
+    const archivedOrchestratorId = ThreadId.make("thread:orchestrator-archived");
+    const supervisedCallerId = ThreadId.make("thread:supervised-caller");
+    const linkedCallerId = ThreadId.make("thread:linked-caller");
+    const linkedWorkerId = ThreadId.make("thread:linked-worker");
+    const fencedOrigin = {
+      sessionId: "link-session-1",
+      label: "Peer A",
+      access: "approval-required" as const,
+    };
     const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
       [orchestratorThreadId, makeShell(orchestratorThreadId, { role: "orchestrator" })],
+      [
+        archivedOrchestratorId,
+        makeShell(archivedOrchestratorId, {
+          role: "orchestrator",
+          archivedAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
+        }),
+      ],
+      [
+        supervisedCallerId,
+        makeShell(supervisedCallerId, {
+          runtimeMode: "approval-required",
+        }),
+      ],
+      [
+        linkedCallerId,
+        makeShell(linkedCallerId, {
+          runtimeMode: "full-access",
+          linkOrigin: fencedOrigin,
+        }),
+      ],
+      [
+        linkedWorkerId,
+        makeShell(linkedWorkerId, {
+          runtimeMode: "approval-required",
+          linkOrigin: fencedOrigin,
+        }),
+      ],
       [
         workerThreadId,
         makeShell(workerThreadId, {
@@ -545,6 +659,46 @@ it.effect(
         makeScope(orchestratorThreadId),
       );
       expect(declaredFailure(crossProject)).toMatchObject({ code: "invalid_request" });
+
+      const archivedOrchestrator = yield* callTool(
+        server,
+        "t3_thread_manage",
+        {
+          action: "attach",
+          threadId: standardThreadId,
+          orchestratorThreadId: archivedOrchestratorId,
+        },
+        makeScope(orchestratorThreadId),
+      );
+      expect(declaredFailure(archivedOrchestrator)).toMatchObject({ code: "invalid_request" });
+
+      const nonOrchestrator = yield* callTool(
+        server,
+        "t3_thread_manage",
+        { action: "attach", threadId: workerThreadId, orchestratorThreadId: standardThreadId },
+        makeScope(orchestratorThreadId),
+      );
+      expect(declaredFailure(nonOrchestrator)).toMatchObject({ code: "invalid_request" });
+
+      const escalatedOrchestrator = yield* callTool(
+        server,
+        "t3_thread_manage",
+        { action: "attach", threadId: linkedWorkerId, orchestratorThreadId },
+        makeScope(supervisedCallerId),
+      );
+      expect(declaredFailure(escalatedOrchestrator)).toMatchObject({
+        code: "runtime_mode_escalation_denied",
+      });
+
+      const fencedCrossLinkOrchestrator = yield* callTool(
+        server,
+        "t3_thread_manage",
+        { action: "attach", threadId: linkedWorkerId, orchestratorThreadId },
+        makeScope(linkedCallerId),
+      );
+      expect(declaredFailure(fencedCrossLinkOrchestrator)).toMatchObject({
+        code: "capability_denied",
+      });
     }).pipe(Effect.provide(layer));
   },
 );
@@ -553,12 +707,49 @@ it.effect(
   "t3_report_to_orchestrator enforces attachment and mute state and forwards reports with senderThreadId",
   () => {
     const sent: Array<ThreadManagement.ThreadManagementSendInput> = [];
+    const supervisedWorkerId = ThreadId.make("thread:worker-supervised");
+    const fencedWorkerId = ThreadId.make("thread:worker-fenced");
+    const crossProjectWorkerId = ThreadId.make("thread:worker-cross-project");
     const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
       [orchestratorThreadId, makeShell(orchestratorThreadId, { role: "orchestrator" })],
       [
         workerThreadId,
         makeShell(workerThreadId, {
           title: "Track A",
+          role: "worker",
+          managedByThreadId: orchestratorThreadId,
+          orchestratorMuted: false,
+        }),
+      ],
+      [
+        supervisedWorkerId,
+        makeShell(supervisedWorkerId, {
+          title: "Track Supervised",
+          role: "worker",
+          runtimeMode: "approval-required",
+          managedByThreadId: orchestratorThreadId,
+          orchestratorMuted: false,
+        }),
+      ],
+      [
+        fencedWorkerId,
+        makeShell(fencedWorkerId, {
+          title: "Track Fenced",
+          role: "worker",
+          managedByThreadId: orchestratorThreadId,
+          orchestratorMuted: false,
+          linkOrigin: {
+            sessionId: "link-session-report",
+            label: "Peer B",
+            access: "approval-required",
+          },
+        }),
+      ],
+      [
+        crossProjectWorkerId,
+        makeShell(crossProjectWorkerId, {
+          title: "Track Cross Project",
+          projectId: otherProjectId,
           role: "worker",
           managedByThreadId: orchestratorThreadId,
           orchestratorMuted: false,
@@ -594,6 +785,49 @@ it.effect(
 
     return Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
+
+      const reportTool = server.tools.find(
+        ({ tool }) => tool.name === "t3_report_to_orchestrator",
+      )?.tool;
+      expect(reportTool?.annotations?.readOnlyHint).toBe(false);
+
+      const noCapability = yield* callTool(
+        server,
+        "t3_report_to_orchestrator",
+        { message: "No orchestration cap" },
+        { ...makeScope(workerThreadId), capabilities: new Set() },
+      );
+      expect(declaredFailure(noCapability)).toMatchObject({ code: "capability_denied" });
+      expect(sent).toHaveLength(0);
+
+      const crossProject = yield* callTool(
+        server,
+        "t3_report_to_orchestrator",
+        { message: "Cross project" },
+        makeScope(crossProjectWorkerId),
+      );
+      expect(declaredFailure(crossProject)).toMatchObject({ code: "invalid_request" });
+      expect(sent).toHaveLength(0);
+
+      const crossLink = yield* callTool(
+        server,
+        "t3_report_to_orchestrator",
+        { message: "Cross link" },
+        makeScope(fencedWorkerId),
+      );
+      expect(declaredFailure(crossLink)).toMatchObject({ code: "capability_denied" });
+      expect(sent).toHaveLength(0);
+
+      const modeEscalation = yield* callTool(
+        server,
+        "t3_report_to_orchestrator",
+        { message: "Escalate mode" },
+        makeScope(supervisedWorkerId),
+      );
+      expect(declaredFailure(modeEscalation)).toMatchObject({
+        code: "runtime_mode_escalation_denied",
+      });
+      expect(sent).toHaveLength(0);
 
       const unattached = yield* callTool(
         server,

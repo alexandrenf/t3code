@@ -187,6 +187,13 @@ function ProjectOverviewContent(props: {
         target === undefined ||
         target.serverConfig.environment.capabilities.projectOrganization === true,
     );
+  const instructionsMember =
+    props.members.find(
+      (member) =>
+        member.isScratch !== true &&
+        props.connectedTargets.find((entry) => entry.environmentId === member.environmentId)
+          ?.serverConfig.environment.capabilities.projectOrchestration === true,
+    ) ?? null;
   // One machine at a time, stopping at the first failure, as web does.
   const organize = async (input: { readonly pinned?: boolean; readonly archived?: boolean }) => {
     setIsOrganizing(true);
@@ -374,17 +381,19 @@ function ProjectOverviewContent(props: {
             ) : null}
           </View>
         </View>
-        <ListRow
-          icon="doc.text"
-          label={gt("Instructions")}
-          description={gt("Project instructions and pinned context")}
-          onPress={() =>
-            navigation.navigate("SettingsProjectInstructions", {
-              environmentId: String(representative.environmentId),
-              projectId: String(representative.id),
-            })
-          }
-        />
+        {instructionsMember !== null ? (
+          <ListRow
+            icon="doc.text"
+            label={gt("Instructions")}
+            description={gt("Project instructions and pinned context")}
+            onPress={() =>
+              navigation.navigate("SettingsProjectInstructions", {
+                environmentId: String(instructionsMember.environmentId),
+                projectId: String(instructionsMember.id),
+              })
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       {canOrganize ? (

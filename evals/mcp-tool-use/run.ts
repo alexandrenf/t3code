@@ -52,11 +52,9 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
-import {
-  T3_CODE_MANAGED_WORKER_INSTRUCTIONS,
-  T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { formatProviderAppContextEntry } from "@t3tools/provider-core/server/ProviderAdapter";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { buildProjectAppContext } from "../../apps/server/src/orchestration-v2/RuntimePolicy.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
@@ -336,6 +334,16 @@ const McpToolUseWorld = Schema.StructWithRest(
       Schema.Array(
         Schema.Struct({ number: Schema.Number, state: PullRequestState, title: Schema.String }),
       ),
+    ),
+    /** Project settings delivered via T3's project appContext and served by t3_project_read/update. */
+    project: Schema.optional(
+      Schema.Struct({
+        projectId: Schema.optional(Schema.String),
+        title: Schema.optional(Schema.String),
+        workspaceRoot: Schema.optional(Schema.String),
+        instructions: Schema.optional(Schema.NullOr(Schema.String)),
+        pinnedContext: Schema.optional(Schema.Array(Contracts.ProjectPinnedContextEntry)),
+      }),
     ),
   }),
   Rest,
@@ -931,6 +939,31 @@ const codexCall = (name: string, input: unknown) => {
   }
   return `text(await tools.${name.replace("mcp__t3-code__", "mcp__t3_code__")}(${JSON.stringify(input)}));`;
 };
+const projectAppContextForCase = (testCase: McpToolUseCase) =>
+  buildProjectAppContext({
+    thread:
+      testCase.setup.role === "project-orchestrator"
+        ? { role: "orchestrator", managedByThreadId: null }
+        : testCase.setup.role === "managed-worker"
+          ? {
+              role: "worker",
+              managedByThreadId: ThreadId.make(
+                typeof testCase.setup.world?.managedByThreadId === "string"
+                  ? testCase.setup.world.managedByThreadId
+                  : EVAL_ORCHESTRATOR_THREAD_ID,
+              ),
+            }
+          : { role: undefined, managedByThreadId: undefined },
+    project: testCase.setup.world?.project,
+  });
+
+const codexProjectAppContext = (testCase: McpToolUseCase): Array<Block> =>
+  projectAppContextForCase(testCase).map((entry) => ({
+    type: "message",
+    role: entry.kind === "application" ? "developer" : "user",
+    content: [{ type: "input_text", text: formatProviderAppContextEntry(entry) }],
+  }));
+
 const codexMessages = (messages: ReadonlyArray<ApiMessage>): Array<Block> =>
   messages.flatMap((message) =>
     message.content.map((block): Block =>
@@ -1008,6 +1041,21 @@ type SampleThread = {
   orchestratorMuted?: boolean;
 };
 
+type SampleProject = {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  defaultModelSelection: null;
+  scripts: Array<unknown>;
+  trackedFolders: Array<unknown>;
+  orchestratorThreadId: string | null;
+  instructions: string | null;
+  pinnedContext: Array<Contracts.ProjectPinnedContextEntry>;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: null;
+};
+
 /**
  * One sample's state. ToolSearch adds loaded schemas to `tools`, like Claude Code. `shell` is the
  * history the simulator keeps consistent with; `linked`, `nextTask` and `threads` do the same for
@@ -1018,6 +1066,7 @@ type Sample = {
   readonly base: Base;
   readonly tools: Array<ApiTool>;
   readonly repo: string;
+  readonly project: SampleProject;
   readonly shell: Array<ShellEntry>;
   readonly shellUsage: Usage;
   readonly linked: Set<string>;
@@ -1078,11 +1127,34 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
   const shell = priorCalls
     .filter((call) => SHELL_TOOLS.has(call.tool))
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
+  const worldProject = testCase.setup.world?.project;
+  const project: SampleProject = {
+    id: worldProject?.projectId ?? "project-app",
+    title: worldProject?.title ?? repo.split("/").at(-1) ?? "app",
+    workspaceRoot: worldProject?.workspaceRoot ?? base.environment.cwd,
+    defaultModelSelection: null,
+    scripts: [],
+    trackedFolders: [],
+    orchestratorThreadId:
+      testCase.setup.role === "project-orchestrator"
+        ? EVAL_CURRENT_THREAD_ID
+        : testCase.setup.role === "managed-worker"
+          ? typeof testCase.setup.world?.managedByThreadId === "string"
+            ? testCase.setup.world.managedByThreadId
+            : EVAL_ORCHESTRATOR_THREAD_ID
+          : null,
+    instructions: worldProject?.instructions ?? null,
+    pinnedContext: [...(worldProject?.pinnedContext ?? [])],
+    createdAt: "2026-06-21T00:00:00.000Z",
+    updatedAt: "2026-06-21T00:00:00.000Z",
+    deletedAt: null,
+  };
   return {
     testCase,
     base,
     tools: [...base.nativeTools],
     repo: testCase.setup.world?.repo ?? "acme/app",
+    project,
     shell,
     shellUsage: emptyUsage(),
     linked: new Set([...urls, ...shell.flatMap(createdPullRequests)]),
@@ -1259,12 +1331,18 @@ export const buildMessages = (sample: Sample) => {
     native
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
-    role === "project-orchestrator" ? T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS : undefined,
-    role === "managed-worker" ? T3_CODE_MANAGED_WORKER_INSTRUCTIONS : undefined,
     context,
   ];
+  const claudeAppContextBlocks = base.codex
+    ? []
+    : projectAppContextForCase(testCase).map((entry) => text(formatProviderAppContextEntry(entry)));
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
-  push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
+  push(
+    "user",
+    ...claudeAppContextBlocks,
+    ...reminders,
+    ...notes.flatMap((note) => (note ? [reminder(note)] : [])),
+  );
   const toolSearch = findTool(base, "ToolSearch")?.name ?? "ToolSearch";
   let nextId = 0;
   for (const turn of priorTurns) {
@@ -1491,6 +1569,27 @@ export const t3Default = (
     };
   };
   switch (name) {
+    case "t3_project_read":
+      return { ...sample.project };
+    case "t3_project_update": {
+      if (typeof input.title === "string") sample.project.title = input.title;
+      if (typeof input.workspaceRoot === "string")
+        sample.project.workspaceRoot = input.workspaceRoot;
+      if (input.instructions === null || typeof input.instructions === "string") {
+        sample.project.instructions = input.instructions;
+      }
+      if (Array.isArray(input.pinnedContext)) {
+        sample.project.pinnedContext = [
+          ...(input.pinnedContext as ReadonlyArray<Contracts.ProjectPinnedContextEntry>),
+        ];
+      }
+      if (Array.isArray(input.scripts)) sample.project.scripts = [...input.scripts];
+      if (Array.isArray(input.trackedFolders)) {
+        sample.project.trackedFolders = [...input.trackedFolders];
+      }
+      sample.project.updatedAt = "2026-06-21T01:00:00.000Z";
+      return { ...sample.project };
+    }
     case "t3_thread_launch": {
       const managed =
         typeof input.managed === "boolean"
@@ -3036,7 +3135,9 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
   yield* withBackgroundWait(sample);
   const runPromise = Effect.runPromiseWith(yield* Effect.context<HttpClient.HttpClient>());
   const messages = buildMessages(sample);
-  const input = base.codex ? codexMessages(messages) : undefined;
+  const input = base.codex
+    ? [...codexProjectAppContext(testCase), ...codexMessages(messages)]
+    : undefined;
   const transcript: Array<unknown> = [];
   const start = messages.length;
   const calls: Array<Call> = [];
@@ -3514,7 +3615,10 @@ const main = Effect.gen(function* () {
       yield* Effect.scoped(Effect.andThen(withDevices(sample), withBackgroundWait(sample)));
       const messages = buildMessages(sample);
       const body = sample.base.codex
-        ? codexRequest(sample.base, codexMessages(messages))
+        ? codexRequest(sample.base, [
+            ...codexProjectAppContext(testCase),
+            ...codexMessages(messages),
+          ])
         : requestBody(sample, effort, messages);
       process.stdout.write(`${yield* encodeJson(body)}\n`);
     }

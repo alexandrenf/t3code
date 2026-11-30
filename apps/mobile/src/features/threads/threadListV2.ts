@@ -14,6 +14,7 @@ import {
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  getProjectOrchestratorThread,
   isManagedWorkerThread,
   isOrchestratorThread,
 } from "@t3tools/client-runtime/project-orchestrator";
@@ -152,12 +153,41 @@ export function resolveThreadListV2SwipeActions(input: {
   };
 }
 
+export function resolveOrchestratorInitProject(input: {
+  readonly searchQuery: string;
+  readonly projectRefs: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  }> | null;
+  readonly projectByKey: ReadonlyMap<string, EnvironmentProject>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly projectOrchestrationEnvironmentIds: ReadonlySet<EnvironmentId>;
+}): EnvironmentProject | null {
+  if (input.searchQuery.trim().length > 0 || input.projectRefs === null) return null;
+  const members = input.projectRefs
+    .map((ref) => input.projectByKey.get(`${ref.environmentId}:${ref.projectId}`))
+    .filter((project): project is EnvironmentProject => project !== undefined);
+  if (members.length === 0) return null;
+  if (members.some((project) => getProjectOrchestratorThread(input.threads, project) !== null)) {
+    return null;
+  }
+  return (
+    members.find(
+      (project) =>
+        project.isScratch !== true &&
+        input.projectOrchestrationEnvironmentIds.has(project.environmentId),
+    ) ?? null
+  );
+}
+
 export function buildOrchestratorThreadMenuActions(
   input: {
     readonly thread: Pick<
       EnvironmentThreadShell,
       "role" | "managedByThreadId" | "orchestratorMuted"
     >;
+    readonly projectOrchestrationSupported?: boolean;
+    readonly isScratchProject?: boolean;
   },
   resolve: MessageResolver = m,
 ): MenuAction[] {
@@ -177,6 +207,9 @@ export function buildOrchestratorThreadMenuActions(
         image: "minus.circle",
       },
     ];
+  }
+  if (input.projectOrchestrationSupported === false || input.isScratchProject === true) {
+    return [];
   }
   return [
     {
@@ -428,7 +461,7 @@ export function getThreadListV2OrderedSection(input: {
   readonly queuedThreadKeys?: ReadonlySet<string>;
 }): EnvironmentThreadShell[] {
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const threads = input.threads.filter((thread) => {
+  const visibleCandidates = input.threads.filter((thread) => {
     if (thread.archivedAt !== null || !isListedThreadLineage(thread.lineage)) return false;
     if (
       (input.settlementEnvironmentIds?.has(thread.environmentId) ?? true) &&
@@ -440,6 +473,22 @@ export function getThreadListV2OrderedSection(input: {
     if (
       (input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true) &&
       effectiveSnoozed(thread, { now: input.now })
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const visibleOrchestratorKeys = new Set<string>();
+  for (const thread of visibleCandidates) {
+    if (isOrchestratorThread(thread)) {
+      visibleOrchestratorKeys.add(`${thread.environmentId}:${thread.id}`);
+    }
+  }
+  const threads = visibleCandidates.filter((thread) => {
+    if (isOrchestratorThread(thread)) return false;
+    if (
+      thread.managedByThreadId != null &&
+      visibleOrchestratorKeys.has(`${thread.environmentId}:${thread.managedByThreadId}`)
     ) {
       return false;
     }
@@ -684,7 +733,7 @@ export function buildThreadListV2ListItems(input: {
         ? input.snoozeLabelNow
         : undefined;
     const move =
-      item.variant === "card"
+      item.variant === "card" && !item.isOrchestrator && !item.indentedUnderOrchestrator
         ? input.moveAvailability?.get(`${item.thread.environmentId}:${item.thread.id}`)
         : undefined;
     return {

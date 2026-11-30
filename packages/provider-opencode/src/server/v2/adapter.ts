@@ -287,6 +287,7 @@ interface ActiveTurn {
   /** Scope child tool IDs because model-generated IDs can repeat parent IDs. */
   readonly scope: string;
   usedSubagents: boolean;
+  appContextOffered: ReadonlyMap<string, string> | undefined;
 }
 
 interface SubagentCall {
@@ -368,6 +369,7 @@ interface ThreadState {
   agent: string;
   title: string | undefined;
   rules: ReadonlyArray<Rule> | undefined;
+  appContextDelivered: ReadonlyMap<string, string> | undefined;
   policy: RulesPolicy;
   readonly grants: Array<Rule>;
   readonly calls: Map<string, SubagentCall>;
@@ -966,6 +968,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       externalPrompts: new Map(),
       mcp: undefined,
       instructions: undefined,
+      appContextDelivered: undefined,
     });
 
     const rootOf = (state: ThreadState): ThreadState => {
@@ -1751,6 +1754,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       awaitingStart: options.awaitingStart,
       scope: options.scope,
       usedSubagents: false,
+      appContextOffered: undefined,
     });
 
     const emitSubagent = Effect.fnUntraced(function* (call: SubagentCall) {
@@ -2408,6 +2412,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (turn === undefined) return;
       const promptDropped = terminal.status === "interrupted" && turn.unsent;
       state.active = undefined;
+      if (terminal.status === "completed" && turn.appContextOffered !== undefined) {
+        state.appContextDelivered = turn.appContextOffered;
+      }
       for (const inboxID of turn.steers) state.strandedSteers.add(inboxID);
       for (const entry of pending.values()) {
         const background = callsAbove(entry.sessionId).some((call) => call.background);
@@ -3048,6 +3055,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           };
           return yield* emitCompaction(state, turn, "running");
         case "session.compaction.ended":
+          state.appContextDelivered = undefined;
+          turn.appContextOffered = undefined;
           return yield* emitCompaction(state, turn, "completed", event.data.text);
         case "session.compaction.failed":
           return yield* emitCompaction(state, turn, "failed");
@@ -4854,18 +4863,34 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const skills = yield* skillsMentioned(location, text);
       const files = yield* promptFiles(turnInput.message.attachments);
       const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
+      const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+        turnInput.appContext,
+        state.appContextDelivered,
+        turnInput.resume === true || (bare && text.startsWith("/")),
+      );
+      const promptMessageText = ProviderAdapter.prependProviderAppContext(
+        unsentAppContext,
+        messageText,
+      );
       if (!sending()) return;
-      return yield* client.session
+      yield* client.session
         .prompt({
           sessionID,
           id,
-          text: messageText,
+          text: promptMessageText,
           ...(files.length === 0 ? {} : { files }),
           ...(skills.length === 0
             ? {}
             : { skills: skills.map((id) => ({ id: Skill.ID.make(id) })) }),
         })
         .pipe(Effect.asVoid);
+      if (unsentAppContext.length > 0) {
+        turn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
+          state.appContextDelivered,
+          unsentAppContext,
+        );
+      }
+      return;
     });
 
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
@@ -5234,11 +5259,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
             });
           }
+          const seenAppContext = turn.appContextOffered ?? state.appContextDelivered;
+          const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+            steerInput.appContext,
+            seenAppContext,
+            steerInput.message.attachments.length === 0 && messageText.startsWith("/"),
+          );
+          const steerText = ProviderAdapter.prependProviderAppContext(
+            unsentAppContext,
+            messageText,
+          );
           yield* client.session
             .prompt({
               sessionID: Session.ID.make(sessionId),
               id: inboxID,
-              text: messageText,
+              text: steerText,
               ...(files.length === 0 ? {} : { files }),
               ...(skills.length === 0
                 ? {}
@@ -5256,6 +5291,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 ),
               ),
             );
+          if (unsentAppContext.length > 0) {
+            turn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
+              turn.appContextOffered ?? state.appContextDelivered,
+              unsentAppContext,
+            );
+          }
         },
         (effect, steerInput) =>
           effect.pipe(
@@ -5534,6 +5575,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
           if (boundary !== null) {
             yield* rollBackTo(sessionId, SessionMessage.ID.make(boundary));
+            const state = threads.get(sessionId);
+            if (state !== undefined) state.appContextDelivered = undefined;
           }
           return yield* snapshotOf(providerThread, sessionId);
         },

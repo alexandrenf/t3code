@@ -93,21 +93,25 @@ export function buildProjectAppContext(input: {
         readonly pinnedContext?: ReadonlyArray<ProjectPinnedContextEntry> | undefined;
       }
     | undefined;
-}): ReadonlyArray<{ readonly key: string; readonly text: string }> {
-  const entries: Array<{ readonly key: string; readonly text: string }> = [];
+}): ReadonlyArray<ProviderAdapter.ProviderAdapterV2AppContextEntry> {
+  const entries: Array<ProviderAdapter.ProviderAdapterV2AppContextEntry> = [];
   if (input.thread.role === "orchestrator") {
     entries.push({
       key: "t3_project_orchestrator_role",
       text: T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
+      kind: "application",
     });
   } else if (input.thread.role === "worker" || input.thread.managedByThreadId != null) {
     entries.push({
       key: "t3_managed_worker_role",
       text: T3_CODE_MANAGED_WORKER_INSTRUCTIONS,
+      kind: "application",
     });
   }
   entries.push(
-    ...formatProjectContextChunks(input.project?.instructions, input.project?.pinnedContext),
+    ...formatProjectContextChunks(input.project?.instructions, input.project?.pinnedContext).map(
+      (chunk) => ({ ...chunk, kind: "application" as const }),
+    ),
   );
   return entries;
 }

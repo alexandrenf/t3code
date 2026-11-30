@@ -398,6 +398,7 @@ interface ActivePiTurn {
   stopTreeRefs?: PiTurnTreeRefs | null;
   /** The provider/model Pi reported on its latest assistant message. */
   reportedModel?: string;
+  appContextOffered?: ReadonlyMap<string, string> | undefined;
 }
 
 interface PiTurnTreeRefs {
@@ -453,6 +454,7 @@ interface PiThreadState {
   activeTurn: ActivePiTurn | null;
   /** Files an extension moved this thread off (ctx.newSession); queued turns may still name them. */
   readonly supersededSessionFiles: Set<string>;
+  appContextDelivered?: ReadonlyMap<string, string> | undefined;
 }
 
 const isLiveSessionOf = (state: PiThreadState, nativeId: string | null | undefined) =>
@@ -2125,6 +2127,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
         const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        if (!interrupted && failure === null && turn.appContextOffered !== undefined) {
+          state.appContextDelivered = turn.appContextOffered;
+        }
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -2494,6 +2499,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             // Clear overflow failures only when compaction will retry; ordinary compaction must retain exhausted retries.
             if (event["willRetry"] === true) turn.failure = null;
+            if (threadState !== null) threadState.appContextDelivered = undefined;
+            turn.appContextOffered = undefined;
             turn.latestCompactionAfterTokens =
               nonNegativeInteger(result, "estimatedTokensAfter") ?? null;
             const summary = recordString(result, "summary");
@@ -3629,16 +3636,32 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     kind: "turn_start",
                   });
                 } else if (payload !== null) {
+                  const isSlashCommand = payload.message.trimStart().startsWith("/");
+                  const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+                    turnInput.appContext,
+                    state.appContextDelivered,
+                    isSlashCommand,
+                  );
+                  const promptMessage = ProviderAdapter.prependProviderAppContext(
+                    unsentAppContext,
+                    payload.message,
+                  );
                   yield* sendPrompt({
                     providerTurnId: providerTurn.id,
                     kind: "turn_start",
                     record: {
                       type: "prompt",
-                      message: payload.message,
+                      message: promptMessage,
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
                   });
+                  if (unsentAppContext.length > 0) {
+                    activeTurn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
+                      state.appContextDelivered,
+                      unsentAppContext,
+                    );
+                  }
                 }
                 yield* emit({
                   type: "provider_turn.updated",
@@ -3727,17 +3750,34 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     kind: "steer",
                   });
                 } else if (payload !== null) {
+                  const isSlashSteer = payload.message.trimStart().startsWith("/");
+                  const seenAppContext = turn.appContextOffered ?? threadState?.appContextDelivered;
+                  const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+                    steerInput.appContext,
+                    seenAppContext,
+                    isSlashSteer,
+                  );
+                  const steerMessage = ProviderAdapter.prependProviderAppContext(
+                    unsentAppContext,
+                    payload.message,
+                  );
                   yield* sendPrompt({
                     providerTurnId: turn.providerTurn.id,
                     kind: "steer",
                     messageId: steerInput.message.messageId,
                     record: {
                       type: "prompt",
-                      message: payload.message,
+                      message: steerMessage,
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
                   });
+                  if (unsentAppContext.length > 0) {
+                    turn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
+                      seenAppContext,
+                      unsentAppContext,
+                    );
+                  }
                 }
                 turn.settleProbeGeneration += 1;
               }),
@@ -4338,6 +4378,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                       lastNativeThreadId = forkSessionFile;
                       appliedModel = null;
                       appliedThinking = null;
+                      state.appContextDelivered = undefined;
                       appliedSessionName = null;
                       lastKnownLeaf = leafId;
                       leafCursorStale = entriesData === undefined;

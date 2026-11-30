@@ -713,6 +713,82 @@ describe("v2 thread shell lists", () => {
       harness.registry.dispose();
     }
   });
+
+  it("escalates unmuted active managed worker approvals and questions to the orchestrator", () => {
+    const harness = makeHarness();
+    const orchId = ThreadId.make("thread-orch");
+    const workerApprovalId = ThreadId.make("thread-worker-approval");
+    const workerInputId = ThreadId.make("thread-worker-input");
+    const workerMutedId = ThreadId.make("thread-worker-muted");
+    const workerArchivedId = ThreadId.make("thread-worker-archived");
+    const orch: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: orchId,
+      role: "orchestrator",
+      lineage: { rootThreadId: orchId, parentThreadId: null, relationshipToParent: null },
+    };
+    const makeWorker = (
+      id: ThreadId,
+      overrides: Partial<OrchestrationV2ThreadShell>,
+    ): OrchestrationV2ThreadShell => ({
+      ...v2ThreadShell,
+      id,
+      role: "worker",
+      managedByThreadId: orchId,
+      lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+      ...overrides,
+    });
+    harness.registry.set(harness.snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 1,
+      threads: [
+        orch,
+        makeWorker(workerApprovalId, {
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-approval"),
+            kind: "command",
+            createdAt: v2Now,
+          },
+        }),
+        makeWorker(workerInputId, {
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-input"),
+            kind: "user_input",
+            createdAt: v2Now,
+          },
+        }),
+        makeWorker(workerMutedId, {
+          orchestratorMuted: true,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-muted"),
+            kind: "user_input",
+            createdAt: v2Now,
+          },
+        }),
+        makeWorker(workerArchivedId, {
+          archivedAt: v2Now,
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req-archived"),
+            kind: "command",
+            createdAt: v2Now,
+          },
+        }),
+      ],
+    });
+
+    const inputsAtom = harness.threads.childThreadInputsAtom({ environmentId, threadId: orchId });
+    const dispose = harness.registry.mount(inputsAtom);
+    try {
+      const children = harness.registry.get(inputsAtom);
+      expect(children.map((thread) => thread.id)).toEqual([workerApprovalId, workerInputId]);
+      expect(childThreadInputsTitle([children[0]!])).toBe("Worker needs approval");
+      expect(childThreadInputsTitle([children[1]!])).toBe("Worker needs input");
+      expect(childThreadInputsTitle(children)).toBe("2 workers need you");
+    } finally {
+      dispose();
+      harness.registry.dispose();
+    }
+  });
 });
 
 describe("resolveListedAncestorThreadRef", () => {

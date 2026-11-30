@@ -109,6 +109,36 @@ export function SettingsProjectInstructionsRouteScreen({
   );
 }
 
+export interface ProjectInstructionsDraft {
+  readonly serverValue: string;
+  readonly value: string;
+  readonly saved?: boolean;
+}
+
+export function resolveProjectInstructionsEditorState(input: {
+  readonly data: { readonly instructions?: string | null } | null;
+  readonly isPending: boolean;
+  readonly error: string | null;
+  readonly draft: ProjectInstructionsDraft | null;
+}) {
+  const detailsLoaded = input.data !== null && !input.isPending && input.error === null;
+  const serverInstructions = input.data?.instructions ?? "";
+  const activeDraft =
+    input.draft !== null && input.draft.serverValue === serverInstructions ? input.draft : null;
+  const displayedInstructions = activeDraft?.value ?? serverInstructions;
+  const instructionsDirty =
+    activeDraft !== null &&
+    activeDraft.saved !== true &&
+    activeDraft.value.trim() !== serverInstructions.trim();
+  return {
+    detailsLoaded,
+    serverInstructions,
+    activeDraft,
+    displayedInstructions,
+    instructionsDirty,
+  };
+}
+
 function ProjectInstructionsContent(props: { readonly project: EnvironmentProject }) {
   const { project } = props;
   const gt = useGT();
@@ -120,21 +150,31 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
     }),
   );
   const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
-  const detailsLoaded = detailsQuery.data !== undefined;
-  const serverInstructions = detailsQuery.data?.instructions ?? "";
   const pinnedContext: ReadonlyArray<ProjectPinnedContextEntry> =
     detailsQuery.data?.pinnedContext ?? [];
 
-  const [draftInstructions, setDraftInstructions] = useState<string | null>(null);
+  const [draftInstructions, setDraftInstructions] = useState<ProjectInstructionsDraft | null>(null);
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [savingContext, setSavingContext] = useState(false);
   const [newKind, setNewKind] = useState<ProjectPinnedContextKind>("note");
   const [newLabel, setNewLabel] = useState("");
   const [newValue, setNewValue] = useState("");
 
-  const displayedInstructions = draftInstructions ?? serverInstructions;
-  const instructionsDirty =
-    draftInstructions !== null && draftInstructions.trim() !== serverInstructions.trim();
+  const {
+    detailsLoaded,
+    serverInstructions,
+    activeDraft,
+    displayedInstructions,
+    instructionsDirty,
+  } = resolveProjectInstructionsEditorState({
+    data: detailsQuery.data,
+    isPending: detailsQuery.isPending,
+    error: detailsQuery.error,
+    draft: draftInstructions,
+  });
+  if (draftInstructions !== null && activeDraft === null) {
+    setDraftInstructions(null);
+  }
 
   const kindLabel = (kind: ProjectPinnedContextKind): string => {
     switch (kind) {
@@ -159,9 +199,10 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
   };
 
   const handleSaveInstructions = async () => {
-    if (!canEdit || savingInstructions || !instructionsDirty) return;
+    if (!canEdit || !detailsLoaded || savingInstructions || !instructionsDirty) return;
     setSavingInstructions(true);
     const trimmed = displayedInstructions.trim();
+    const savedValue = trimmed.length === 0 ? "" : trimmed;
     const result = await updateProject({
       environmentId: project.environmentId,
       input: {
@@ -182,7 +223,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
       }
       return;
     }
-    setDraftInstructions(null);
+    setDraftInstructions({ serverValue: serverInstructions, value: savedValue, saved: true });
     detailsQuery.refresh();
   };
 
@@ -216,7 +257,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
   };
 
   const handleAddPinnedContext = async () => {
-    if (!canEdit || savingContext) return;
+    if (!canEdit || !detailsLoaded || savingContext) return;
     const label = newLabel.trim();
     const value = newValue.trim();
     if (label.length === 0 || value.length === 0) return;
@@ -247,7 +288,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
   };
 
   const handleRemovePinnedContext = (entry: ProjectPinnedContextEntry) => {
-    if (!canEdit || savingContext) return;
+    if (!canEdit || !detailsLoaded || savingContext) return;
     Dialog.confirm({
       title: gt("Remove pinned context?"),
       message: gt("Remove “{label}” from this project's pinned context?", { label: entry.label }),
@@ -281,6 +322,23 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
         ) : null}
       </View>
 
+      {detailsQuery.error !== null ? (
+        <View className="gap-3 rounded-2xl border border-danger-border bg-danger p-4">
+          <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+            {detailsQuery.error}
+          </Text>
+          <View className="self-start">
+            <Button
+              label={gt("Retry")}
+              tone="secondary"
+              size="compact"
+              disabled={detailsQuery.isPending}
+              onPress={detailsQuery.refresh}
+            />
+          </View>
+        </View>
+      ) : null}
+
       <SettingsSection
         title={gt("Project instructions")}
         footer={gt(
@@ -297,7 +355,9 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
             editable={canEdit && detailsLoaded && !savingInstructions}
             placeholder={gt("Describe architecture conventions, goals, or constraints…")}
             value={displayedInstructions}
-            onChangeText={setDraftInstructions}
+            onChangeText={(value) =>
+              setDraftInstructions({ serverValue: serverInstructions, value })
+            }
             className="min-h-36 rounded-xl border border-border bg-input p-3 text-base text-foreground"
           />
           <View className="flex-row items-center justify-between gap-3">
@@ -347,7 +407,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt("Remove {label}", { label: entry.label })}
-                    disabled={savingContext}
+                    disabled={!detailsLoaded || savingContext}
                     onPress={() => handleRemovePinnedContext(entry)}
                     className="rounded-full border border-border bg-card px-3 py-1.5 active:opacity-70 disabled:opacity-40"
                   >
@@ -373,10 +433,14 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
                   <Pressable
                     key={kind}
                     accessibilityRole="radio"
-                    accessibilityState={{ checked: selected }}
+                    accessibilityState={{
+                      checked: selected,
+                      disabled: !detailsLoaded || savingContext,
+                    }}
+                    disabled={!detailsLoaded || savingContext}
                     onPress={() => setNewKind(kind)}
                     className={cn(
-                      "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                      "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 disabled:opacity-40",
                       selected ? "border-primary bg-primary/10" : "border-border bg-card",
                     )}
                   >
@@ -405,7 +469,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
               placeholder={gt("Label")}
               value={newLabel}
               onChangeText={setNewLabel}
-              editable={!savingContext}
+              editable={detailsLoaded && !savingContext}
               className="min-h-11 rounded-xl border border-border bg-input px-3 text-base text-foreground"
             />
             <AppTextInput
@@ -415,7 +479,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
               textAlignVertical={newKind === "note" ? "top" : "center"}
               value={newValue}
               onChangeText={setNewValue}
-              editable={!savingContext}
+              editable={detailsLoaded && !savingContext}
               className={cn(
                 "rounded-xl border border-border bg-input px-3 py-2.5 text-base text-foreground",
                 newKind === "note" ? "min-h-24" : "min-h-11",

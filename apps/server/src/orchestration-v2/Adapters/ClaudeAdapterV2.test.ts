@@ -8017,6 +8017,92 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect(
+    "merges appContext digests across steers and uses unprefixed tags for application entries",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions();
+        const roleEntry = {
+          key: "t3_project_orchestrator_role",
+          text: "You are the Project Orchestrator.",
+          kind: "application" as const,
+        };
+        const lastOffered = () => {
+          const content = harness.offeredMessages.at(-1)?.message.content;
+          return typeof content === "string"
+            ? content
+            : (content ?? []).map((block) => (block.type === "text" ? block.text : "")).join("\n");
+        };
+        const startWithContext = Effect.fnUntraced(function* (
+          ordinal: number,
+          appContext: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
+        ) {
+          yield* harness.runtime.startTurn({
+            ...makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`app-ctx-merge-${ordinal}`),
+              providerTurnOrdinal: ordinal,
+              text: `Turn ${ordinal}`,
+              attachments: [],
+            }),
+            appContext,
+          });
+          return lastOffered();
+        });
+
+        const first = yield* startWithContext(0, [roleEntry]);
+        assert.include(
+          first,
+          "<t3_project_orchestrator_role>You are the Project Orchestrator.</t3_project_orchestrator_role>",
+        );
+        assert.notInclude(first, "<external_t3_project_orchestrator_role>");
+
+        // Steer carries only a new MCP note; merging digests must preserve the role entry's digest.
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: RunId.make("run-app-ctx-merge-0"),
+          providerThread: harness.providerThread,
+          providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: "turn:app-ctx-merge-0",
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-app-ctx-merge-0"),
+            text: "Steer note",
+            attachments: [],
+          },
+          appContext: [{ key: "mcp_app_item-1", text: "Note A" }],
+        });
+        assert.include(lastOffered(), "<external_mcp_app_item-1>Note A</external_mcp_app_item-1>");
+
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "app-ctx-merge-result-0", result: "Done." }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+
+        // Next turn with both entries must NOT resend either already-delivered entry.
+        const second = yield* startWithContext(1, [
+          roleEntry,
+          { key: "mcp_app_item-1", text: "Note A" },
+        ]);
+        assert.notInclude(second, "You are the Project Orchestrator.");
+        assert.notInclude(second, "Note A");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // regression: #42982 a server restart resent every stored note to a session that already had it
   it.effect("does not resend an MCP app note Claude already has after the adapter restarts", () =>
     Effect.gen(function* () {

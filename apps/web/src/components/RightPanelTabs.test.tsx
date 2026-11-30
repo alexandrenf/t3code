@@ -1,8 +1,10 @@
-import { EnvironmentId, type ThreadPullRequestLink } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type ThreadPullRequestLink } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isSubagentSideThreadKind,
   resolvePullRequestTabLink,
+  resolveSideThreadTabTitle,
   surfaceShortcutActionForKey,
   surfaceShortcutTargetsTypingContext,
 } from "./RightPanelTabs";
@@ -165,5 +167,39 @@ describe("pull request tab snapshots", () => {
         link,
       ),
     ).toBe(newer);
+  });
+});
+
+describe("side thread tab presentation", () => {
+  const rootId = ThreadId.make("root");
+  const parentId = ThreadId.make("parent");
+
+  it("does not fall back detached regular threads to subagent formatting or icon", () => {
+    const detachedRegular = {
+      title: "Subagent: investigate billing",
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: rootId },
+      managedByThreadId: null,
+    };
+    const subagent = {
+      title: "Subagent: investigate billing",
+      lineage: {
+        parentThreadId: parentId,
+        relationshipToParent: "subagent" as const,
+        rootThreadId: rootId,
+      },
+      managedByThreadId: null,
+    };
+
+    expect(isSubagentSideThreadKind(null)).toBe(false);
+    expect(isSubagentSideThreadKind("worker")).toBe(false);
+    expect(isSubagentSideThreadKind("side-chat")).toBe(false);
+    expect(isSubagentSideThreadKind("subagent")).toBe(true);
+    expect(isSubagentSideThreadKind("provider-subagent")).toBe(true);
+
+    expect(resolveSideThreadTabTitle(detachedRegular, "Thread")).toBe(
+      "Subagent: investigate billing",
+    );
+    expect(resolveSideThreadTabTitle(subagent, "Thread")).toBe("investigate billing");
+    expect(resolveSideThreadTabTitle(null, "Thread")).toBe("Thread");
   });
 });

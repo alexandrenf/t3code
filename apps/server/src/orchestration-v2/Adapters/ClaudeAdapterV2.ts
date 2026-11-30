@@ -3478,6 +3478,17 @@ const claudeAppContextDigests = (appContext: ClaudeAppContext): ReadonlyMap<stri
     ]),
   );
 
+const mergeClaudeAppContextDigests = (
+  base: ReadonlyMap<string, string> | undefined,
+  appContext: ClaudeAppContext,
+): ReadonlyMap<string, string> => {
+  const merged = new Map(base);
+  for (const [key, digest] of claudeAppContextDigests(appContext)) {
+    merged.set(key, digest);
+  }
+  return merged;
+};
+
 const unseenClaudeAppContext = (
   appContext: ClaudeAppContext,
   seen: ReadonlyMap<string, string> | undefined,
@@ -3500,9 +3511,10 @@ const withClaudeAppContext = (
   }
   const contextBlocks = appContext.map((entry) => {
     const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
+    const tag = entry.kind === "application" ? entry.key : `external_${entry.key}`;
     return {
       type: "text" as const,
-      text: `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`,
+      text: `<${tag}${updatedAt}>${entry.text}</${tag}>`,
     };
   });
   const bytes = Buffer.byteLength(encodeClaudeJson(contextBlocks));
@@ -14734,7 +14746,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               offerCommitted = true;
               pdfReservation.commit();
               if (appContextSent) {
-                context.appContextOffered = claudeAppContextDigests(appContext);
+                context.appContextOffered = mergeClaudeAppContextDigests(delivered, appContext);
               }
             };
             const offerUserMessage =
@@ -15145,7 +15157,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             let offerCommitted = false;
             const appContextBefore = currentTurn.appContextOffered;
             const appContextOffered =
-              userMessage === steerMessage ? undefined : claudeAppContextDigests(appContext);
+              userMessage === steerMessage
+                ? undefined
+                : mergeClaudeAppContextDigests(seenAppContext, appContext);
             const commitOffer = () => {
               if (offerCommitted) return;
               offerCommitted = true;

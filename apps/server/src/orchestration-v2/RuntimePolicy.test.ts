@@ -287,3 +287,38 @@ it.layer(
     }),
   );
 });
+
+it("tags role instructions and project context chunks as application appContext entries", () => {
+  const orchestratorEntries = RuntimePolicy.buildProjectAppContext({
+    thread: { role: "orchestrator", managedByThreadId: null },
+    project: {
+      instructions: "Use Effect services.",
+      pinnedContext: [
+        {
+          id: "pin-1",
+          kind: "file",
+          label: "Architecture",
+          value: "docs/architecture.md",
+          addedAt: "2026-06-21T00:00:00.000Z",
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    orchestratorEntries.map((entry) => ({ key: entry.key, kind: entry.kind })),
+    [
+      { key: "t3_project_orchestrator_role", kind: "application" },
+      { key: "t3_project_instructions_01", kind: "application" },
+      { key: "t3_project_pinned_context_01", kind: "application" },
+    ],
+  );
+
+  const workerEntries = RuntimePolicy.buildProjectAppContext({
+    thread: { role: "worker", managedByThreadId: ThreadId.make("thread:orch") },
+    project: undefined,
+  });
+  assert.deepEqual(
+    workerEntries.map((entry) => ({ key: entry.key, kind: entry.kind })),
+    [{ key: "t3_managed_worker_role", kind: "application" }],
+  );
+});

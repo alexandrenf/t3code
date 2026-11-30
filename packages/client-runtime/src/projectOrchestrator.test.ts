@@ -6,6 +6,8 @@ import {
   getProjectOrchestratorThread,
   isManagedWorkerThread,
   isOrchestratorThread,
+  resolveOrchestratorWorkerStatus,
+  sortOrchestratorWorkers,
   summarizeOrchestratorWorkers,
 } from "./projectOrchestrator.ts";
 import { sideThreadComposer, sideThreadKindOf } from "./sideThread.ts";
@@ -124,5 +126,13 @@ describe("projectOrchestrator helpers", () => {
     expect(sideThreadKindOf(worker1)).toBe("worker");
     expect(sideThreadComposer("worker")).toBe("composer");
     expect(sideThreadKindOf(standalone)).toBeNull();
+    expect(resolveOrchestratorWorkerStatus(worker2)).toBe("input");
+    expect(resolveOrchestratorWorkerStatus(worker1)).toBe("working");
+    expect(resolveOrchestratorWorkerStatus(worker3)).toBe("ready");
+    expect(sortOrchestratorWorkers([worker3, worker1, worker2]).map((w) => w.id)).toEqual([
+      worker2.id,
+      worker1.id,
+      worker3.id,
+    ]);
   });
 });

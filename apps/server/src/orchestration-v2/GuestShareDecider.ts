@@ -136,7 +136,12 @@ export function decideGuestShareCommand(input: {
     case "thread.guest-share.close":
       return share === null ? Result.succeed(thread) : withShare(null);
     case "thread.guest-share.redeem": {
-      if (share === null || share.id !== command.shareId || isExpired(share, now)) {
+      if (
+        isGuestShareDisallowedThread(thread) ||
+        share === null ||
+        share.id !== command.shareId ||
+        isExpired(share, now)
+      ) {
         return Result.fail(GUEST_FAILURE.inactive);
       }
       if (share.guestName !== null) return Result.fail(GUEST_FAILURE.used);
@@ -144,6 +149,7 @@ export function decideGuestShareCommand(input: {
     }
     case "thread.guest-message.submit": {
       if (
+        isGuestShareDisallowedThread(thread) ||
         share === null ||
         share.id !== command.shareId ||
         share.guestName === null ||
@@ -218,6 +224,11 @@ export function decideGuestMessageSend(input: {
   },
   string
 > {
+  if (isGuestShareDisallowedThread(input.thread)) {
+    return Result.fail(
+      "Project orchestrator and managed worker threads cannot send guest messages.",
+    );
+  }
   const share = input.thread.guestShare ?? null;
   if (share === null) return Result.fail("This thread has no guest link.");
   const message = share.messages.find((candidate) => candidate.id === input.guestMessageId);

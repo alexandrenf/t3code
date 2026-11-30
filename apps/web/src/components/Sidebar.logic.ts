@@ -351,6 +351,7 @@ export function resolveSidebarReorderableThreadKeys(input: {
   readonly threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, Pick<EnvironmentServerConfig, "environment">>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  readonly excludedActiveKeys?: ReadonlySet<string>;
 }) {
   const connectedEnvironmentIds = new Set(input.connectedEnvironmentIds);
   const draggableThreadKeys = new Set<string>();
@@ -366,7 +367,9 @@ export function resolveSidebarReorderableThreadKeys(input: {
     }
 
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    activeReorderableThreadKeys.add(threadKey);
+    if (!input.excludedActiveKeys?.has(threadKey)) {
+      activeReorderableThreadKeys.add(threadKey);
+    }
     draggableThreadKeys.add(threadKey);
   }
 
@@ -386,6 +389,7 @@ export function planSidebarThreadDrop(input: {
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
   readonly activeReorderableKeys?: ReadonlySet<string>;
+  readonly excludedActiveKeys?: ReadonlySet<string>;
   readonly activeTimeOrdered?: boolean;
 }): SidebarThreadDropPlan {
   const {
@@ -454,11 +458,22 @@ export function planSidebarThreadDrop(input: {
               unsnooze: activeSection === "snoozed",
             };
       }
-      const order = target.activeOrder;
+      const excludedActiveKeys = input.excludedActiveKeys;
+      if (activeSection === "active" && excludedActiveKeys?.has(activeKey)) {
+        return { kind: "none" };
+      }
+      const order =
+        excludedActiveKeys && excludedActiveKeys.size > 0
+          ? target.activeOrder.filter((key) => !excludedActiveKeys.has(key))
+          : target.activeOrder;
+      const currentActiveOrder =
+        excludedActiveKeys && excludedActiveKeys.size > 0
+          ? activeOrder.filter((key) => !excludedActiveKeys.has(key))
+          : activeOrder;
       if (
         activeSection === "active" &&
-        order.length === activeOrder.length &&
-        order.every((key, index) => key === activeOrder[index])
+        order.length === currentActiveOrder.length &&
+        order.every((key, index) => key === currentActiveOrder[index])
       ) {
         return { kind: "none" };
       }
@@ -1072,6 +1087,7 @@ export function orderProjectFolderThreads<
 >(input: {
   readonly threads: readonly TThread[];
   readonly orchestratorThreadId?: ThreadId | null | undefined;
+  readonly orchestratorEnvironmentId?: EnvironmentId | null | undefined;
 }): {
   readonly threads: TThread[];
   readonly orchestrator: TThread | null;
@@ -1079,7 +1095,12 @@ export function orderProjectFolderThreads<
 } {
   const orchestrator =
     (input.orchestratorThreadId != null
-      ? input.threads.find((thread) => thread.id === input.orchestratorThreadId)
+      ? input.threads.find(
+          (thread) =>
+            thread.id === input.orchestratorThreadId &&
+            (input.orchestratorEnvironmentId == null ||
+              thread.environmentId === input.orchestratorEnvironmentId),
+        )
       : undefined) ??
     input.threads.find((thread) => isOrchestratorThread(thread)) ??
     null;

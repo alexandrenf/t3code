@@ -65,6 +65,53 @@ export function getOrchestratorWorkers(
   );
 }
 
+export type OrchestratorWorkerStatus = "approval" | "input" | "failed" | "working" | "ready";
+
+const ORCHESTRATOR_WORKER_STATUS_PRIORITY: Record<OrchestratorWorkerStatus, number> = {
+  approval: 0,
+  input: 1,
+  failed: 2,
+  working: 3,
+  ready: 4,
+};
+
+export function resolveOrchestratorWorkerStatus(
+  worker: Pick<
+    EnvironmentThreadShell,
+    "hasPendingApprovals" | "hasPendingUserInput" | "latestRun" | "source"
+  >,
+): OrchestratorWorkerStatus {
+  if (worker.hasPendingApprovals) return "approval";
+  if (worker.hasPendingUserInput) return "input";
+  const runStatus = worker.latestRun?.status ?? worker.source.status;
+  if (runStatus === "failed") return "failed";
+  if (
+    runStatus === "queued" ||
+    runStatus === "preparing" ||
+    runStatus === "starting" ||
+    runStatus === "running" ||
+    runStatus === "waiting"
+  ) {
+    return "working";
+  }
+  return "ready";
+}
+
+export function sortOrchestratorWorkers<
+  T extends Pick<
+    EnvironmentThreadShell,
+    "hasPendingApprovals" | "hasPendingUserInput" | "latestRun" | "source" | "title"
+  >,
+>(workers: ReadonlyArray<T>): ReadonlyArray<T> {
+  return [...workers].sort((left, right) => {
+    const priorityDiff =
+      ORCHESTRATOR_WORKER_STATUS_PRIORITY[resolveOrchestratorWorkerStatus(left)] -
+      ORCHESTRATOR_WORKER_STATUS_PRIORITY[resolveOrchestratorWorkerStatus(right)];
+    if (priorityDiff !== 0) return priorityDiff;
+    return left.title.localeCompare(right.title);
+  });
+}
+
 export interface OrchestratorWorkerCounts {
   readonly total: number;
   readonly working: number;
@@ -87,27 +134,22 @@ export function summarizeOrchestratorWorkers(
 
   for (const worker of workers) {
     if (worker.orchestratorMuted === true) muted += 1;
-    if (worker.hasPendingApprovals) {
-      needsApproval += 1;
-      continue;
-    }
-    if (worker.hasPendingUserInput) {
-      needsInput += 1;
-      continue;
-    }
-    const status = worker.latestRun?.status ?? worker.source.status;
-    if (status === "failed") {
-      failed += 1;
-    } else if (
-      status === "queued" ||
-      status === "preparing" ||
-      status === "starting" ||
-      status === "running" ||
-      status === "waiting"
-    ) {
-      working += 1;
-    } else {
-      ready += 1;
+    switch (resolveOrchestratorWorkerStatus(worker)) {
+      case "approval":
+        needsApproval += 1;
+        break;
+      case "input":
+        needsInput += 1;
+        break;
+      case "failed":
+        failed += 1;
+        break;
+      case "working":
+        working += 1;
+        break;
+      case "ready":
+        ready += 1;
+        break;
     }
   }
 

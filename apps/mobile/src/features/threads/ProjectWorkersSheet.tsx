@@ -13,7 +13,7 @@ import {
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
-import { use, useState } from "react";
+import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -24,11 +24,10 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
-import { useThreadShells } from "../../state/entities";
+import { useThreadShell, useThreadShells } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import {
   deriveOrchestratorWorkerStripModel,
   type OrchestratorWorkerPillStatus,
@@ -60,9 +59,9 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
   const target = route.params;
   const navigation = useNavigation();
   const openInspector = useOpenThreadInspector();
-  const closeInspectorSheet = use(InspectorSheetContext);
   const insets = useSafeAreaInsets();
   const gt = useGT();
+  const orchestrator = useThreadShell(target);
   const threads = useThreadShells();
   const workers = getOrchestratorWorkers(threads, target);
   const model = deriveOrchestratorWorkerStripModel(workers);
@@ -74,28 +73,32 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
 
   const openWorker = (worker: EnvironmentThreadShell) => {
     void Haptics.selectionAsync();
-    const navigateToWorker = () => {
-      if (
-        openInspector(target, {
-          type: "thread",
-          environmentId: String(worker.environmentId),
-          threadId: String(worker.id),
-        })
-      ) {
-        return;
-      }
-      navigation.dispatch(
-        StackActions.replace("Thread", {
-          environmentId: String(worker.environmentId),
-          threadId: String(worker.id),
-        }),
-      );
-    };
-    if (closeInspectorSheet) {
-      closeInspectorSheet(navigateToWorker);
+    if (
+      openInspector(target, {
+        type: "thread",
+        environmentId: String(worker.environmentId),
+        threadId: String(worker.id),
+      })
+    ) {
       return;
     }
-    navigateToWorker();
+    navigation.dispatch(
+      StackActions.replace("Thread", {
+        environmentId: String(worker.environmentId),
+        threadId: String(worker.id),
+      }),
+    );
+  };
+
+  const openInstructions = () => {
+    if (!orchestrator) return;
+    void Haptics.selectionAsync();
+    navigation.dispatch(
+      StackActions.replace("SettingsProjectInstructions", {
+        environmentId: String(orchestrator.environmentId),
+        projectId: String(orchestrator.projectId),
+      }),
+    );
   };
 
   const toggleMute = (worker: EnvironmentThreadShell) => {
@@ -254,7 +257,21 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
-      <SheetHeader title={gt("Workers")} onClose={() => navigation.goBack()} />
+      <SheetHeader
+        title={gt("Workers")}
+        onClose={() => navigation.goBack()}
+        actions={
+          orchestrator
+            ? [
+                {
+                  icon: "doc.text",
+                  accessibilityLabel: gt("Instructions"),
+                  onPress: openInstructions,
+                },
+              ]
+            : undefined
+        }
+      />
       <ScreenContent>{content}</ScreenContent>
     </View>
   );

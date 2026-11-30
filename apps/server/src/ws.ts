@@ -3,6 +3,7 @@ import { GitCommandError, OrchestrationDispatchCommandError } from "@t3tools/con
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -79,7 +80,10 @@ import {
   type ApplicationStoredEvent,
   type ProjectEntriesFailure,
   type ProjectFileFailure,
+  type ProjectEnsureOrchestratorInput,
+  type ProjectEnsureOrchestratorResult,
   type ProjectFileOperation,
+  type ProjectId,
   type ProjectMutation,
   ProjectListEntriesError,
   ProjectReadFileError,
@@ -1455,15 +1459,186 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrator")(function* (
+  input: ProjectEnsureOrchestratorInput,
+  deps: {
+    readonly lock: KeyedLock.KeyedLock<ProjectId>;
+    readonly projectService: Pick<ProjectService.ProjectService["Service"], "getById" | "update">;
+    readonly threadManagement: Pick<
+      ThreadManagementService.ThreadManagementService["Service"],
+      "getThreadShell" | "dispatch" | "interruptThread"
+    >;
+    readonly orchestrationEngine: Pick<
+      Orchestrator.OrchestratorV2["Service"],
+      "listManagedWorkers"
+    >;
+    readonly providerRegistry: Pick<ProviderRegistry.ProviderRegistry["Service"], "getProviders">;
+    readonly threadLaunch: Pick<ThreadLaunchService.ThreadLaunchService["Service"], "launch">;
+    readonly random: Pick<SecureRandom.SecureRandom["Service"], "uuidV4">;
+  },
+): Effect.fn.Return<ProjectEnsureOrchestratorResult, OrchestrationDispatchCommandError> {
+  return yield* deps.lock
+    .withLock(
+      input.projectId,
+      Effect.gen(function* () {
+        const maybeProject = yield* deps.projectService.getById(input.projectId);
+        if (Option.isNone(maybeProject)) {
+          return yield* new OrchestrationDispatchCommandError({
+            message: `Project ${input.projectId} was not found.`,
+          });
+        }
+        const project = maybeProject.value;
+        const existingId = project.orchestratorThreadId ?? null;
+        const existingShell =
+          existingId === null
+            ? null
+            : yield* deps.threadManagement
+                .getThreadShell(existingId)
+                .pipe(Effect.catchCause(() => Effect.succeed(null)));
+        const existingIsActiveOrchestrator =
+          existingShell !== null &&
+          existingShell.deletedAt === null &&
+          existingShell.archivedAt === null &&
+          existingShell.projectId === project.id &&
+          existingShell.role === "orchestrator";
+        if (existingId !== null && input.freshSession !== true && existingIsActiveOrchestrator) {
+          return { projectId: project.id, threadId: existingId, created: false };
+        }
+
+        let modelSelection = input.modelSelection ?? project.defaultModelSelection;
+        if (modelSelection === null) {
+          const providers = yield* deps.providerRegistry.getProviders;
+          const candidate =
+            providers.find((p) => p.enabled && p.models.length > 0) ??
+            providers.find((p) => p.models.length > 0);
+          const firstModel = candidate?.models[0];
+          if (candidate === undefined || firstModel === undefined) {
+            return yield* new OrchestrationDispatchCommandError({
+              message: "No enabled provider with an available model was found.",
+            });
+          }
+          modelSelection = {
+            instanceId: candidate.instanceId,
+            model: firstModel.slug,
+          };
+        }
+
+        const commandSuffix = yield* deps.random.uuidV4();
+        const launched = yield* deps.threadLaunch.launch({
+          commandId: CommandId.make(`project-orchestrator:launch:${project.id}:${commandSuffix}`),
+          projectId: project.id,
+          title: `${project.title} Orchestrator`,
+          titleRenamed: true,
+          role: "orchestrator",
+          modelSelection,
+          runtimeMode: input.runtimeMode ?? "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* deps.projectService.update({
+          commandId: CommandId.make(`project-orchestrator:bind:${project.id}:${commandSuffix}`),
+          projectId: project.id,
+          orchestratorThreadId: launched.threadId,
+        });
+
+        if (existingId !== null && existingId !== launched.threadId) {
+          const activeWorkers = yield* deps.orchestrationEngine.listManagedWorkers(existingId);
+          for (const worker of activeWorkers) {
+            if (worker.projectId !== project.id) continue;
+            yield* deps.threadManagement
+              .dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make(
+                  `project-orchestrator:rebind:${worker.id}:${commandSuffix}`,
+                ),
+                threadId: worker.id,
+                managedByThreadId: launched.threadId,
+              })
+              .pipe(
+                Effect.catchIf(
+                  (error) =>
+                    error._tag === "OrchestratorThreadNotFoundError" ||
+                    (error._tag === "OrchestratorDispatchError" &&
+                      typeof error.cause === "string" &&
+                      error.cause.includes("is deleted")),
+                  () => Effect.void,
+                ),
+              );
+          }
+
+          if (existingIsActiveOrchestrator) {
+            yield* deps.threadManagement
+              .interruptThread({
+                projectId: project.id,
+                commandId: CommandId.make(
+                  `project-orchestrator:interrupt:${existingId}:${commandSuffix}`,
+                ),
+                threadId: existingId,
+                reason: "Replaced by a fresh project orchestrator session.",
+              })
+              .pipe(
+                Effect.catchIf(
+                  (error) =>
+                    error._tag === "ThreadManagementThreadNotFoundError" ||
+                    error._tag === "ThreadManagementThreadArchivedError" ||
+                    error._tag === "ThreadManagementThreadNotInterruptibleError" ||
+                    error._tag === "OrchestratorThreadNotFoundError",
+                  () => Effect.void,
+                ),
+              );
+            yield* deps.threadManagement
+              .dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make(
+                  `project-orchestrator:archive:${existingId}:${commandSuffix}`,
+                ),
+                threadId: existingId,
+              })
+              .pipe(
+                Effect.catchIf(
+                  (error) =>
+                    error._tag === "OrchestratorThreadNotFoundError" ||
+                    (error._tag === "OrchestratorDispatchError" &&
+                      typeof error.cause === "string" &&
+                      (error.cause.includes("already archived") ||
+                        error.cause.includes("is deleted"))),
+                  () => Effect.void,
+                ),
+              );
+          }
+        }
+
+        return { projectId: project.id, threadId: launched.threadId, created: true };
+      }),
+    )
+    .pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "OrchestrationDispatchCommandError"
+          ? cause
+          : new OrchestrationDispatchCommandError({
+              message:
+                cause instanceof Error ? cause.message : "Failed to ensure project orchestrator.",
+              cause,
+            }),
+      ),
+    );
+});
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
+  ensureOrchestratorLock?: KeyedLock.KeyedLock<ProjectId>,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
+      const projectOrchestratorLock =
+        ensureOrchestratorLock ?? (yield* KeyedLock.make<ProjectId>());
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -3124,123 +3299,17 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsEnsureOrchestrator]: (input) =>
-          startup
-            .enqueueCommand(
-              Effect.gen(function* () {
-                const maybeProject = yield* projectService.getById(input.projectId);
-                if (Option.isNone(maybeProject)) {
-                  return yield* new OrchestrationDispatchCommandError({
-                    message: `Project ${input.projectId} was not found.`,
-                  });
-                }
-                const project = maybeProject.value;
-                const existingId = project.orchestratorThreadId ?? null;
-                if (existingId !== null && input.freshSession !== true) {
-                  const existingShell = yield* threadManagement
-                    .getThreadShell(existingId)
-                    .pipe(Effect.catchCause(() => Effect.succeed(null)));
-                  if (
-                    existingShell !== null &&
-                    existingShell.deletedAt === null &&
-                    existingShell.archivedAt === null
-                  ) {
-                    return { projectId: project.id, threadId: existingId, created: false };
-                  }
-                }
-
-                let modelSelection = input.modelSelection ?? project.defaultModelSelection;
-                if (modelSelection === null) {
-                  const providers = yield* providerRegistry.getProviders;
-                  const candidate =
-                    providers.find((p) => p.enabled && p.models.length > 0) ??
-                    providers.find((p) => p.models.length > 0);
-                  const firstModel = candidate?.models[0];
-                  if (candidate === undefined || firstModel === undefined) {
-                    return yield* new OrchestrationDispatchCommandError({
-                      message: "No enabled provider with an available model was found.",
-                    });
-                  }
-                  modelSelection = {
-                    instanceId: candidate.instanceId,
-                    model: firstModel.slug,
-                  };
-                }
-
-                const commandSuffix = yield* random.uuidV4();
-                const launched = yield* threadLaunch.launch({
-                  commandId: CommandId.make(
-                    `project-orchestrator:launch:${project.id}:${commandSuffix}`,
-                  ),
-                  projectId: project.id,
-                  title: `${project.title} Orchestrator`,
-                  titleRenamed: true,
-                  role: "orchestrator",
-                  modelSelection,
-                  runtimeMode: input.runtimeMode ?? "full-access",
-                  interactionMode: "default",
-                  workspaceStrategy: { type: "root" },
-                  createdBy: "user",
-                  creationSource: "web",
-                });
-
-                yield* projectService.update({
-                  commandId: CommandId.make(
-                    `project-orchestrator:bind:${project.id}:${commandSuffix}`,
-                  ),
-                  projectId: project.id,
-                  orchestratorThreadId: launched.threadId,
-                });
-
-                if (existingId !== null && existingId !== launched.threadId) {
-                  const projectThreads = yield* threadManagement
-                    .listProjectThreads({ projectId: project.id, includeSubagents: false })
-                    .pipe(Effect.catchCause(() => Effect.succeed([])));
-                  const candidateIds = projectThreads.map((thread) => thread.id);
-                  const activeSnapshot =
-                    candidateIds.length === 0
-                      ? null
-                      : yield* threadManagement
-                          .readShellSnapshot({ location: "active", threadIds: candidateIds })
-                          .pipe(
-                            Effect.flatten,
-                            Effect.catchCause(() => Effect.succeed(null)),
-                          );
-                  const activeWorkers = (activeSnapshot?.threads ?? []).filter(
-                    (thread) =>
-                      thread.deletedAt === null &&
-                      thread.archivedAt === null &&
-                      thread.managedByThreadId === existingId,
-                  );
-                  for (const worker of activeWorkers) {
-                    yield* threadManagement
-                      .dispatch({
-                        type: "thread.metadata.update",
-                        commandId: CommandId.make(
-                          `project-orchestrator:rebind:${worker.id}:${commandSuffix}`,
-                        ),
-                        threadId: worker.id,
-                        managedByThreadId: launched.threadId,
-                      })
-                      .pipe(Effect.catchCause(() => Effect.void));
-                  }
-                }
-
-                return { projectId: project.id, threadId: launched.threadId, created: true };
-              }),
-            )
-            .pipe(
-              Effect.mapError((cause) =>
-                cause._tag === "OrchestrationDispatchCommandError"
-                  ? cause
-                  : new OrchestrationDispatchCommandError({
-                      message:
-                        cause instanceof Error
-                          ? cause.message
-                          : "Failed to ensure project orchestrator.",
-                      cause,
-                    }),
-              ),
-            ),
+          startup.enqueueCommand(
+            ensureProjectOrchestrator(input, {
+              lock: projectOrchestratorLock,
+              projectService,
+              threadManagement,
+              orchestrationEngine,
+              providerRegistry,
+              threadLaunch,
+              random,
+            }),
+          ),
         [WS_METHODS.projectCloneCancel]: (input) =>
           projectCloneTracker.cancel(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
         [WS_METHODS.projectCloneRetry]: (input) =>
@@ -3972,6 +4041,7 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const sql = yield* SqlClient.SqlClient;
+    const ensureOrchestratorLock = yield* KeyedLock.make<ProjectId>();
     return HttpRouter.add(
       "GET",
       "/ws",
@@ -4046,6 +4116,7 @@ export const layer = Layer.unwrap(
               serverBrowser,
               reportProfiles,
               readSettingsClient(url.value),
+              ensureOrchestratorLock,
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.

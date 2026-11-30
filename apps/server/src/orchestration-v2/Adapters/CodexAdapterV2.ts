@@ -965,11 +965,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             getModelSelectionStringOptionValue(input.modelSelection, "cyberAccessProgram"),
             input.cyberAccess.defaultProgram,
           ].find(isCodexCyberAccessProgram);
-    // MCP-written app context must be quoted user input, not developer instructions.
+    // App-owned instructions use developer framing; unspecified/MCP entries stay quoted user input.
     const appContext = Object.fromEntries(
       (input.appContext ?? []).map((entry) => [
         entry.key,
-        { kind: "untrusted" as const, value: entry.text },
+        {
+          kind: entry.kind === "application" ? ("application" as const) : ("untrusted" as const),
+          value: entry.text,
+        },
       ]),
     );
     const t3Context =
@@ -8752,7 +8755,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 input: [
                   ...unsentNotes.map((entry) => ({
                     type: "text" as const,
-                    text: `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
+                    text:
+                      entry.kind === "application"
+                        ? `<${entry.key}>${entry.text}</${entry.key}>`
+                        : `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
                   })),
                   ...codexInput,
                 ],
@@ -8766,7 +8772,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...Object.fromEntries(
                       unsentNotes.map((entry) => [
                         entry.key,
-                        { kind: "untrusted" as const, value: entry.text },
+                        {
+                          kind:
+                            entry.kind === "application"
+                              ? ("application" as const)
+                              : ("untrusted" as const),
+                          value: entry.text,
+                        },
                       ]),
                     ),
                   });

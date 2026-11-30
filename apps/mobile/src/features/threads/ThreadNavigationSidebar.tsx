@@ -2,7 +2,6 @@ import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { getProjectOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
   useAppearancePreferences,
@@ -76,6 +75,7 @@ import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import {
   isThreadListV2ListItem,
+  resolveOrchestratorInitProject,
   threadListV2ListItemsAreEqual,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
@@ -271,23 +271,20 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozePresetsByEnvironmentId,
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
+    projectOrchestrationEnvironmentIds,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
-  const orchestratorInitProject = (() => {
-    if (props.searchQuery.trim().length > 0 || selectedProjectScope === null) return null;
-    const scopedProject =
-      selectedProjectScope.projectRefs
-        .map((ref) => projectByKey.get(scopedProjectKey(ref.environmentId, ref.projectId)))
-        .find((project): project is EnvironmentProject => project !== undefined) ?? null;
-    if (scopedProject === null) return null;
-    return getProjectOrchestratorThread(launchingThreads, scopedProject) === null
-      ? scopedProject
-      : null;
-  })();
+  const orchestratorInitProject = resolveOrchestratorInitProject({
+    searchQuery: props.searchQuery,
+    projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
+    projectByKey,
+    threads: launchingThreads,
+    projectOrchestrationEnvironmentIds,
+  });
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -509,10 +506,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             snoozePresets={snoozePresetsByEnvironmentId.get(thread.environmentId)}
             pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
             autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
+            projectOrchestrationSupported={projectOrchestrationEnvironmentIds.has(
+              thread.environmentId,
+            )}
             reorderSupported={
-              item.item.pinned
-                ? pinReorderEnvironmentIds.has(thread.environmentId)
-                : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+              item.item.isOrchestrator || item.item.indentedUnderOrchestrator
+                ? false
+                : item.item.pinned
+                  ? pinReorderEnvironmentIds.has(thread.environmentId)
+                  : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
             }
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}

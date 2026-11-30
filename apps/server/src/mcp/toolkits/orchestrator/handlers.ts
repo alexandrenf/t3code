@@ -175,7 +175,7 @@ const handlers = {
       }),
   ),
   t3_thread_manage: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
+    (input) => [input.threadId, input.orchestratorThreadId],
     (input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;

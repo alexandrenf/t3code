@@ -17,6 +17,8 @@ export class ProjectOrchestratorLedgerError extends Schema.TaggedError<ProjectOr
       "recordAutoWake",
       "resetOnUserActivity",
       "clearWorker",
+      "clearOrchestrator",
+      "listOrchestratorsForWorker",
     ]),
     cause: Schema.Defect(),
   },
@@ -96,7 +98,14 @@ export class ProjectOrchestratorLedger extends Context.Service<
     ) => Effect.Effect<void, ProjectOrchestratorLedgerError>;
     readonly clearWorker: (
       workerThreadId: ThreadId,
+      options?: { readonly exceptOrchestratorThreadId?: ThreadId },
     ) => Effect.Effect<void, ProjectOrchestratorLedgerError>;
+    readonly clearOrchestrator: (
+      orchestratorThreadId: ThreadId,
+    ) => Effect.Effect<void, ProjectOrchestratorLedgerError>;
+    readonly listOrchestratorsForWorker: (
+      workerThreadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectOrchestratorLedgerError>;
   }
 >()("t3/orchestration-v2/ProjectOrchestratorLedger") {}
 
@@ -241,7 +250,15 @@ const make = Effect.gen(function* () {
   const clearWorker: ProjectOrchestratorLedger["Service"]["clearWorker"] = Effect.fn(
     "ProjectOrchestratorLedger.clearWorker",
   )(
-    function* (workerThreadId) {
+    function* (workerThreadId, options) {
+      if (options?.exceptOrchestratorThreadId !== undefined) {
+        yield* sql`
+          DELETE FROM project_orchestrator_ledger
+          WHERE worker_thread_id = ${workerThreadId}
+            AND orchestrator_thread_id != ${options.exceptOrchestratorThreadId}
+        `;
+        return;
+      }
       yield* sql`
         DELETE FROM project_orchestrator_ledger
         WHERE worker_thread_id = ${workerThreadId}
@@ -252,11 +269,44 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const clearOrchestrator: ProjectOrchestratorLedger["Service"]["clearOrchestrator"] = Effect.fn(
+    "ProjectOrchestratorLedger.clearOrchestrator",
+  )(
+    function* (orchestratorThreadId) {
+      yield* sql`
+        DELETE FROM project_orchestrator_ledger
+        WHERE orchestrator_thread_id = ${orchestratorThreadId}
+      `;
+    },
+    Effect.mapError(
+      (cause) => new ProjectOrchestratorLedgerError({ operation: "clearOrchestrator", cause }),
+    ),
+  );
+
+  const listOrchestratorsForWorker: ProjectOrchestratorLedger["Service"]["listOrchestratorsForWorker"] =
+    Effect.fn("ProjectOrchestratorLedger.listOrchestratorsForWorker")(
+      function* (workerThreadId) {
+        const rows = yield* sql<{ readonly orchestrator_thread_id: string }>`
+          SELECT orchestrator_thread_id
+          FROM project_orchestrator_ledger
+          WHERE worker_thread_id = ${workerThreadId}
+        `;
+        return rows.map((row) => ThreadId.make(row.orchestrator_thread_id));
+      },
+      NodeSqliteClient.readOnly,
+      Effect.mapError(
+        (cause) =>
+          new ProjectOrchestratorLedgerError({ operation: "listOrchestratorsForWorker", cause }),
+      ),
+    );
+
   return ProjectOrchestratorLedger.of({
     getEntry,
     recordAutoWake,
     resetOnUserActivity,
     clearWorker,
+    clearOrchestrator,
+    listOrchestratorsForWorker,
   });
 });
 

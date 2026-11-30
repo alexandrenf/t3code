@@ -329,6 +329,40 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.isDefined(withT3.additionalContext?.["t3_code_runtime"]);
     }),
   );
+
+  it.effect(
+    "sends kind=application appContext as Codex application context and leaves untrusted/omitted as untrusted",
+    () =>
+      Effect.gen(function* () {
+        const policy = {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: null,
+        } as const;
+        const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-app-context-kinds",
+          codexInput: [{ type: "text", text: "Coordinate tracks." }],
+          runtimePolicy: policy,
+          modelSelection,
+          appContext: [
+            {
+              key: "t3_project_orchestrator_role",
+              text: "Orchestrator instructions",
+              kind: "application",
+            },
+            { key: "mcp_app_item-1", text: "Untrusted MCP note" },
+          ],
+        });
+        assert.deepEqual(params.additionalContext, {
+          t3_project_orchestrator_role: {
+            kind: "application",
+            value: "Orchestrator instructions",
+          },
+          "mcp_app_item-1": { kind: "untrusted", value: "Untrusted MCP note" },
+        });
+      }),
+  );
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {

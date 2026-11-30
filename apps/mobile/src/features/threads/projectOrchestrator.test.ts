@@ -1,12 +1,136 @@
+import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import type { MenuAction } from "@react-native-menu/menu";
-import { describe, expect, it } from "vite-plus/test";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+await vi.hoisted(async () => {
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const svgPath = req.resolve("react-native-svg");
+  req.cache[svgPath] = {
+    id: svgPath,
+    filename: svgPath,
+    loaded: true,
+    exports: {},
+  } as NodeJS.Module;
+});
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
+  StyleSheet: { flatten: () => undefined },
+  Keyboard: { dismiss: () => {} },
+  Pressable: () => null,
+  ScrollView: () => null,
+  View: () => null,
+}));
+vi.mock("expo-symbols", () => ({
+  SymbolView: () => null,
+}));
+vi.mock("../../lib/uuid", () => ({
+  uuidv4: () => "uuid-1",
+}));
+vi.mock("react-native-svg", () => ({}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("uniwind", () => ({
+  withUniwind: <T>(component: T) => component,
+}));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: () => null },
+  useAnimatedStyle: () => ({}),
+  useSharedValue: (value: number) => ({ value, set: () => {} }),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ navigate: () => {}, dispatch: () => {} }),
+}));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: () => {},
+  confirm: () => {},
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../../components/ui/AppText", () => ({ AppText: () => null, AppTextInput: () => null }));
+vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/ListRowLayout", () => ({ ListRowLayout: () => null }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: () => null }));
+vi.mock("../settings/components/SettingsScreen", () => ({ SettingsScreen: () => null }));
+vi.mock("../settings/components/SettingsSection", () => ({ SettingsSection: () => null }));
+vi.mock("../settings/settings-environment-filter", () => ({
+  useSettingsEnvironmentFilter: () => ({
+    selectedTargets: [],
+    projectGroups: [],
+    selectedProjectKey: null,
+  }),
+}));
+vi.mock("./PendingApprovalCard", () => ({ PendingApprovalCard: () => null }));
+vi.mock("./PendingUserInputCard", () => ({ PendingUserInputCard: () => null }));
+vi.mock("./useOpenLinkedThread", () => ({ useOpenLinkedThread: () => () => {} }));
+vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: undefined }));
+vi.mock("../../state/composer-attachment-uploads", () => ({
+  composerAttachmentUploadBlockReason: () => null,
+  composerAttachmentUploadsAtom: Atom.make({}),
+  composerAttachmentsStillUploading: () => false,
+}));
+vi.mock("../../state/entities", () => ({
+  useProject: () => null,
+  useServerConfigs: () => new Map(),
+  useThreadShell: () => null,
+}));
+vi.mock("../../state/projects", () => ({
+  projectEnvironment: { details: () => null, update: {} },
+}));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: () => ({
+    data: null,
+    error: null,
+    isPending: false,
+    refresh: () => {},
+  }),
+}));
+vi.mock("../../state/question-attachment-preparation", () => ({
+  resolveQuestionImagePreparations: () => {},
+}));
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
+}));
+vi.mock("../../state/threads", () => ({
+  childThreadApprovalsAtom: () => Atom.make([]),
+  childThreadUserInputsAtom: () => Atom.make([]),
+  threadEnvironment: {
+    respondToApproval: {},
+    respondToUserInput: {},
+    dismissUserInput: {},
+  },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => async () => ({ _tag: "Success", value: undefined }),
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  clearComposerDraft: () => {},
+  composerDraftsAtom: Atom.make({}),
+  questionAttachmentDraftsAtom: () => Atom.make({}),
+}));
+
+import { isAppSymbolName } from "../../components/ui/AppSymbol.android";
+import { questionAttachmentDraftKey } from "../../state/question-attachments";
+import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
 import { makeThreadShellFixture } from "../../test-fixtures";
+import { isWorkspaceOverlayRoute } from "../layout/workspace-overlay-routes";
+import { resolveProjectInstructionsEditorState } from "../settings/SettingsProjectInstructionsRouteScreen";
+import { collectChildUserInputAttachments } from "./ChildThreadApprovals";
 import {
   deriveOrchestratorWorkerStripModel,
   resolveOrchestratorWorkerPillStatus,
@@ -15,9 +139,12 @@ import {
   buildOrchestratorThreadMenuActions,
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  getThreadListV2OrderedSection,
   layoutThreadListV2RowMenuActions,
+  resolveOrchestratorInitProject,
   threadListV2ListItemsAreEqual,
 } from "./threadListV2";
+import { computeThreadMoveAvailability } from "./threadOrder";
 
 const environmentId = EnvironmentId.make("env-1");
 const projectId = ProjectId.make("project-1");
@@ -381,5 +508,434 @@ describe("OrchestratorWorkerStrip state logic", () => {
     });
     expect(model.badges).toEqual([]);
     expect(model.workers).toEqual([]);
+  });
+});
+
+describe("Project Orchestrator capability, Android symbols, and overlay regressions", () => {
+  it("maps every buildOrchestratorThreadMenuActions image in Android AppSymbol", () => {
+    const regular = makeThread({ id: ThreadId.make("regular"), title: "Regular" });
+    const unmutedWorker = makeThread({
+      id: ThreadId.make("worker-1"),
+      title: "Worker 1",
+      managedByThreadId: ThreadId.make("orch-1"),
+      orchestratorMuted: false,
+    });
+    const mutedWorker = makeThread({
+      id: ThreadId.make("worker-2"),
+      title: "Worker 2",
+      managedByThreadId: ThreadId.make("orch-1"),
+      orchestratorMuted: true,
+    });
+
+    const allActions = [
+      ...buildOrchestratorThreadMenuActions({
+        thread: regular,
+        projectOrchestrationSupported: true,
+        isScratchProject: false,
+      }),
+      ...buildOrchestratorThreadMenuActions({ thread: unmutedWorker }),
+      ...buildOrchestratorThreadMenuActions({ thread: mutedWorker }),
+    ];
+
+    expect(allActions.length).toBeGreaterThan(0);
+    for (const action of allActions) {
+      expect(action.image).toBeTruthy();
+      expect(isAppSymbolName(action.image!)).toBe(true);
+    }
+  });
+
+  it("gates Attach to Orchestrator on projectOrchestration capability and !isScratch", () => {
+    const regular = makeThread({ id: ThreadId.make("regular"), title: "Regular" });
+    const managedWorker = makeThread({
+      id: ThreadId.make("worker-1"),
+      title: "Worker 1",
+      managedByThreadId: ThreadId.make("orch-1"),
+    });
+
+    expect(
+      buildOrchestratorThreadMenuActions({
+        thread: regular,
+        projectOrchestrationSupported: false,
+        isScratchProject: false,
+      }),
+    ).toEqual([]);
+    expect(
+      buildOrchestratorThreadMenuActions({
+        thread: regular,
+        projectOrchestrationSupported: true,
+        isScratchProject: true,
+      }),
+    ).toEqual([]);
+    expect(
+      buildOrchestratorThreadMenuActions({
+        thread: managedWorker,
+        projectOrchestrationSupported: false,
+        isScratchProject: false,
+      }).map((action) => action.id),
+    ).toEqual(["orchestrator:mute", "orchestrator:detach"]);
+  });
+
+  it("tracks projectOrchestrationEnvironmentIds in createThreadListEnvironmentsAtom", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const makeConfig = (projectOrchestration?: boolean): ServerConfig =>
+      ({
+        providers: [],
+        environment: {
+          capabilities: projectOrchestration === undefined ? {} : { projectOrchestration },
+          platform: { machine: "laptop" },
+        },
+        settings: {},
+      }) as unknown as ServerConfig;
+
+    const configs = Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
+      new Map([
+        [envA, makeConfig(true)],
+        [envB, makeConfig(false)],
+      ]),
+    );
+    const environments = createThreadListEnvironmentsAtom(configs, Atom.make([envA, envB]));
+    const registry = AtomRegistry.make();
+    registry.mount(environments);
+    try {
+      expect([...registry.get(environments).projectOrchestrationEnvironmentIds]).toEqual([envA]);
+
+      registry.set(
+        configs,
+        new Map([
+          [envA, makeConfig(true)],
+          [envB, makeConfig(true)],
+        ]),
+      );
+      expect([...registry.get(environments).projectOrchestrationEnvironmentIds]).toEqual([
+        envA,
+        envB,
+      ]);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("gates resolveOrchestratorInitProject on !isScratch, capability across members, and existing orchestrators", () => {
+    const envLegacy = EnvironmentId.make("env-legacy");
+    const envModern = EnvironmentId.make("env-modern");
+    const projectLegacy = makeProject({
+      environmentId: envLegacy,
+      id: ProjectId.make("proj-legacy"),
+    });
+    const projectModern = makeProject({
+      environmentId: envModern,
+      id: ProjectId.make("proj-modern"),
+    });
+    const scratchProject = makeProject({
+      environmentId: envModern,
+      id: ProjectId.make("proj-scratch"),
+      isScratch: true,
+    });
+    const projectByKey = new Map<string, EnvironmentProject>([
+      [`${envLegacy}:${projectLegacy.id}`, projectLegacy],
+      [`${envModern}:${projectModern.id}`, projectModern],
+      [`${envModern}:${scratchProject.id}`, scratchProject],
+    ]);
+    const capableIds = new Set([envModern]);
+
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [
+          { environmentId: envLegacy, projectId: projectLegacy.id },
+          { environmentId: envModern, projectId: projectModern.id },
+        ],
+        projectByKey,
+        threads: [],
+        projectOrchestrationEnvironmentIds: capableIds,
+      }),
+    ).toBe(projectModern);
+
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [{ environmentId: envModern, projectId: scratchProject.id }],
+        projectByKey,
+        threads: [],
+        projectOrchestrationEnvironmentIds: capableIds,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [{ environmentId: envLegacy, projectId: projectLegacy.id }],
+        projectByKey,
+        threads: [],
+        projectOrchestrationEnvironmentIds: capableIds,
+      }),
+    ).toBeNull();
+
+    const existingOrchestrator = makeThread({
+      environmentId: envModern,
+      projectId: projectModern.id,
+      id: ThreadId.make("orch-existing"),
+      title: "Project Orchestrator",
+      role: "orchestrator",
+    });
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [
+          { environmentId: envLegacy, projectId: projectLegacy.id },
+          { environmentId: envModern, projectId: projectModern.id },
+        ],
+        projectByKey,
+        threads: [existingOrchestrator],
+        projectOrchestrationEnvironmentIds: capableIds,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps move availability aligned with rendered sections when orchestrators and workers exist", () => {
+    const orchestratorId = ThreadId.make("orch-1");
+    const orchestrator = makeThread({
+      id: orchestratorId,
+      title: "Orchestrator",
+      role: "orchestrator",
+      activeOrderKey: "a",
+    });
+    const worker = makeThread({
+      id: ThreadId.make("worker-1"),
+      title: "Worker",
+      managedByThreadId: orchestratorId,
+      activeOrderKey: "b",
+    });
+    const firstRegular = makeThread({
+      id: ThreadId.make("regular-1"),
+      title: "First regular",
+      activeOrderKey: "c",
+    });
+    const secondRegular = makeThread({
+      id: ThreadId.make("regular-2"),
+      title: "Second regular",
+      activeOrderKey: "d",
+    });
+    const threads = [orchestrator, worker, firstRegular, secondRegular];
+    const orderedActive = getThreadListV2OrderedSection({
+      threads,
+      section: "active",
+      now: NOW,
+    });
+    expect(orderedActive.map((thread) => thread.id)).toEqual([firstRegular.id, secondRegular.id]);
+
+    const moveAvailability = computeThreadMoveAvailability({
+      allThreads: threads,
+      section: "active",
+      reorderableEnvironmentIds: new Set([environmentId]),
+      ordered: orderedActive,
+    });
+    const layout = buildThreadListV2Items({
+      threads,
+      environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      moveAvailability,
+    });
+    const byId = new Map(
+      listItems
+        .filter((item) => item.type === "v2-thread")
+        .map((item) => [
+          item.item.thread.id,
+          { canMoveUp: item.canMoveUp, canMoveDown: item.canMoveDown },
+        ]),
+    );
+    expect(byId.get(orchestratorId)).toEqual({ canMoveUp: false, canMoveDown: false });
+    expect(byId.get(worker.id)).toEqual({ canMoveUp: false, canMoveDown: false });
+    expect(byId.get(firstRegular.id)).toEqual({ canMoveUp: false, canMoveDown: true });
+    expect(byId.get(secondRegular.id)).toEqual({ canMoveUp: true, canMoveDown: false });
+  });
+
+  it("lists ProjectWorkers as a workspace overlay route", () => {
+    expect(isWorkspaceOverlayRoute("ProjectWorkers")).toBe(true);
+  });
+});
+
+describe("SettingsProjectInstructions editor state guards", () => {
+  it("blocks editing while details are null, pending, or failed, and holds saved value until refresh settles", () => {
+    expect(
+      resolveProjectInstructionsEditorState({
+        data: null,
+        isPending: false,
+        error: null,
+        draft: null,
+      }).detailsLoaded,
+    ).toBe(false);
+
+    expect(
+      resolveProjectInstructionsEditorState({
+        data: { instructions: "old" },
+        isPending: true,
+        error: null,
+        draft: null,
+      }).detailsLoaded,
+    ).toBe(false);
+
+    expect(
+      resolveProjectInstructionsEditorState({
+        data: { instructions: "old" },
+        isPending: false,
+        error: "Network error",
+        draft: null,
+      }).detailsLoaded,
+    ).toBe(false);
+
+    const savedWhileStale = resolveProjectInstructionsEditorState({
+      data: { instructions: "old" },
+      isPending: true,
+      error: null,
+      draft: { serverValue: "old", value: "new", saved: true },
+    });
+    expect(savedWhileStale.displayedInstructions).toBe("new");
+    expect(savedWhileStale.instructionsDirty).toBe(false);
+    expect(savedWhileStale.activeDraft).not.toBeNull();
+
+    const afterRefresh = resolveProjectInstructionsEditorState({
+      data: { instructions: "new" },
+      isPending: false,
+      error: null,
+      draft: { serverValue: "old", value: "new", saved: true },
+    });
+    expect(afterRefresh.detailsLoaded).toBe(true);
+    expect(afterRefresh.activeDraft).toBeNull();
+    expect(afterRefresh.displayedInstructions).toBe("new");
+    expect(afterRefresh.instructionsDirty).toBe(false);
+  });
+});
+
+describe("Escalated child user input attachments", () => {
+  const workerRef = {
+    environmentId,
+    threadId: ThreadId.make("worker-thread"),
+  };
+  const orchestratorRef = {
+    environmentId,
+    threadId: ThreadId.make("orchestrator-thread"),
+  };
+  const requestId = RuntimeRequestId.make("req-1");
+  const workerKey = questionAttachmentDraftKey(
+    workerRef.environmentId,
+    workerRef.threadId,
+    requestId,
+    "q1",
+  );
+  const orchestratorKey = questionAttachmentDraftKey(
+    orchestratorRef.environmentId,
+    orchestratorRef.threadId,
+    requestId,
+    "q1",
+  );
+
+  it("collects attachments strictly from the worker thread draft and ignores orchestrator drafts", () => {
+    const result = collectChildUserInputAttachments({
+      thread: workerRef,
+      requestId,
+      questions: [{ id: "q1" }],
+      composerDrafts: {
+        [workerKey]: {
+          text: "",
+          attachments: [
+            {
+              id: "local-1",
+              type: "image",
+              name: "worker.png",
+              mimeType: "image/png",
+              sizeBytes: 128,
+              uri: "file:///worker.png",
+              uploadedAttachmentId: "att-worker-1",
+              uploadEnvironmentId: environmentId,
+            },
+          ],
+        },
+        [orchestratorKey]: {
+          text: "",
+          attachments: [
+            {
+              id: "local-2",
+              type: "image",
+              name: "orch.png",
+              mimeType: "image/png",
+              sizeBytes: 256,
+              uri: "file:///orch.png",
+              uploadedAttachmentId: "att-orch-1",
+              uploadEnvironmentId: environmentId,
+            },
+          ],
+        },
+      } as never,
+      preparationCounts: {},
+    });
+
+    expect(result).toEqual({
+      _tag: "ready",
+      attachmentsByQuestionId: {
+        q1: [
+          {
+            type: "image",
+            id: "att-worker-1",
+            name: "worker.png",
+            mimeType: "image/png",
+            sizeBytes: 128,
+          },
+        ],
+      },
+    });
+  });
+
+  it("blocks submit when worker attachments are preparing or not uploaded, and counts attachments in answers", () => {
+    expect(
+      collectChildUserInputAttachments({
+        thread: workerRef,
+        requestId,
+        questions: [{ id: "q1" }],
+        composerDrafts: {},
+        preparationCounts: { [workerKey]: 1 },
+      }),
+    ).toEqual({ _tag: "preparing" });
+
+    expect(
+      collectChildUserInputAttachments({
+        thread: workerRef,
+        requestId,
+        questions: [{ id: "q1" }],
+        composerDrafts: {
+          [workerKey]: {
+            text: "",
+            attachments: [
+              {
+                id: "local-1",
+                type: "image",
+                name: "worker.png",
+                mimeType: "image/png",
+                sizeBytes: 128,
+                uri: "file:///worker.png",
+              },
+            ],
+          },
+        } as never,
+        preparationCounts: {},
+      }),
+    ).toEqual({ _tag: "not_ready" });
+
+    expect(
+      buildPendingUserInputAnswers([{ id: "q1", options: [], allowCustomAnswer: true }], {
+        q1: { attachmentCount: 1, attachmentsBlocked: false },
+      }),
+    ).toEqual({ q1: "" });
+    expect(
+      buildPendingUserInputAnswers([{ id: "q1", options: [], allowCustomAnswer: true }], {
+        q1: { attachmentCount: 1, attachmentsBlocked: true },
+      }),
+    ).toBeNull();
   });
 });

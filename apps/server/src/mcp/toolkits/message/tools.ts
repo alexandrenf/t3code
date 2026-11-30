@@ -60,7 +60,7 @@ const ReportToOrchestratorTool = Tool.make("t3_report_to_orchestrator", {
   ],
 })
   .annotate(Tool.Title, "Report to Project Orchestrator")
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false)

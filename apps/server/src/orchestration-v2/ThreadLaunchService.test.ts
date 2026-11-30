@@ -4338,3 +4338,57 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+it.effect("binds managedByThreadId when launching with reuseExistingThread: true", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const orchId = ThreadId.make("thread:launch:reuse-orch");
+    const workerId = ThreadId.make("thread:launch:reuse-worker");
+
+    yield* threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("command:launch:create-reuse-orch"),
+      threadId: orchId,
+      projectId,
+      title: "Project Orchestrator",
+      role: "orchestrator",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("command:launch:create-reuse-worker"),
+      threadId: workerId,
+      projectId,
+      title: "Empty reusable thread",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    const launched = yield* launches.launch({
+      ...launchInput({
+        command: "command:launch:reuse-bind-worker",
+        thread: workerId,
+      }),
+      reuseExistingThread: true,
+      managedByThreadId: orchId,
+    });
+
+    assert.equal(launched.threadId, workerId);
+    const projection = yield* threads.getThreadProjection(workerId);
+    assert.equal(projection.thread.managedByThreadId, orchId);
+    assert.equal(projection.thread.role, "worker");
+  }).pipe(Effect.provide(harness.layer));
+});

@@ -574,3 +574,85 @@ describe("sidebar settled pagination", () => {
     expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(loadedRows);
   });
 });
+
+describe("sidebar project orchestrator folder behavior", () => {
+  it("avoids duplicate aria-current and excludes pinned orchestrators from collapsed folder counts", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+
+    const envId = EnvironmentId.make("local");
+    const orchId = ThreadId.make("orch-pinned");
+    const appProject: Project = {
+      ...project("app"),
+      environmentId: envId,
+      orchestratorThreadId: orchId,
+    };
+    const pinnedOrchestrator = makeThreadFixture({
+      environmentId: envId,
+      projectId: appProject.id,
+      id: orchId,
+      title: "App Orchestrator",
+      role: "orchestrator",
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+      pinOrderKey: "a0",
+    });
+    const activeThread = makeThreadFixture({
+      environmentId: envId,
+      projectId: appProject.id,
+      id: ThreadId.make("active-1"),
+      title: "Feature work",
+    });
+
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(envId);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([envId]);
+    vi.mocked(useProjects).mockReturnValue([appProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([pinnedOrchestrator, activeThread]);
+    const orchRef = scopeThreadRef(envId, orchId);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: orchRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: pinnedOrchestrator,
+      defaultProjectRef: scopeProjectRef(envId, appProject.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: orchRef,
+    });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          envId,
+          {
+            environment: { capabilities: { projectOrchestration: true } },
+            scratchWorkspaceRoot: null,
+            shellThreadFamilies: false,
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    // The orchestrator is active and rendered in Pinned, so the folder's pinned Orchestrator row must not duplicate aria-current="page".
+    const orchestratorFolderRow = screen.getByTestId("sidebar-project-orchestrator");
+    await expect.element(orchestratorFolderRow).toBeInTheDocument();
+    const currentElements = screen.container.querySelectorAll('[aria-current="page"]');
+    expect(currentElements).toHaveLength(1);
+    expect(orchestratorFolderRow.element().querySelector('[aria-current="page"]')).toBeNull();
+
+    // Collapsing the folder must only count the 1 active thread inside it, not the pinned orchestrator.
+    const folderToggle = screen.container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-project-folder"] > button',
+    )!;
+    await act(() => folderToggle.click());
+    await expect
+      .element(screen.getByTestId("sidebar-project-folder").getByText("1", { exact: true }))
+      .toBeInTheDocument();
+  });
+});

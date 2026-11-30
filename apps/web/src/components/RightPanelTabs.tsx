@@ -750,6 +750,20 @@ function sideChatTabState(shell: EnvironmentThreadShell | null) {
   return threadRuntimeIsActive(shell.runtime) ? "running" : null;
 }
 
+export function isSubagentSideThreadKind(kind: ReturnType<typeof sideThreadKindOf>): boolean {
+  return kind === "subagent" || kind === "provider-subagent";
+}
+
+export function resolveSideThreadTabTitle(
+  shell: Pick<EnvironmentThreadShell, "title" | "lineage" | "managedByThreadId"> | null,
+  fallbackTitle: string,
+): string {
+  if (shell === null) return fallbackTitle;
+  return isSubagentSideThreadKind(sideThreadKindOf(shell))
+    ? formatSubagentDisplayTitle(shell.title)
+    : shell.title;
+}
+
 // Static dots: a side chat or subagent tab can stay open for a whole run.
 function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId: ThreadId }) {
   const shell = useQuietThreadShell(
@@ -757,7 +771,7 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
   );
   const state = sideChatTabState(shell);
   const kind = sideThreadKindOf(shell);
-  const Icon = kind === "side-chat" || kind === "worker" ? MessagesSquare : Bot;
+  const Icon = isSubagentSideThreadKind(kind) ? Bot : MessagesSquare;
   return (
     <>
       <Icon className="size-3 shrink-0" />
@@ -981,13 +995,7 @@ function RightPanelTab(
       ? scopeThreadRef(props.environmentId, surface.threadId)
       : null,
   );
-  const sideChatKind = sideThreadKindOf(sideChatShell);
-  const title =
-    sideChatShell === null
-      ? props.title
-      : sideChatKind === "side-chat" || sideChatKind === "worker"
-        ? sideChatShell.title
-        : formatSubagentDisplayTitle(sideChatShell.title);
+  const title = resolveSideThreadTabTitle(sideChatShell, props.title);
   const sideChatState = sideChatTabState(sideChatShell);
   const content = (
     <>

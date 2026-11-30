@@ -97,10 +97,10 @@ export default function SideThreadPane(props: {
   });
   const projection = useQuietThreadProjection(threadRef)?.projection;
   const thread = shell ?? projection?.thread ?? null;
-  // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
-  const kind = sideThreadKindOf(thread) ?? "subagent";
+  const kind = sideThreadKindOf(thread);
   const isSideChat = kind === "side-chat";
   const isWorker = kind === "worker";
+  const isSubagent = kind === "subagent" || kind === "provider-subagent";
   const isWorkerMuted = thread?.orchestratorMuted === true;
   const navigate = useNavigate();
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
@@ -187,7 +187,11 @@ export default function SideThreadPane(props: {
       input: { threadId, managedByThreadId: null },
     });
     setUpdatingWorker(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+    if (result._tag === "Success") {
+      props.onClose();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
@@ -207,14 +211,10 @@ export default function SideThreadPane(props: {
 
   const title =
     thread === null
-      ? isSideChat
-        ? gt("Side chat")
-        : isWorker
-          ? gt("Worker")
-          : gt("Subagent")
-      : isSideChat || isWorker
-        ? thread.title
-        : formatSubagentDisplayTitle(thread.title);
+      ? gt("Thread")
+      : isSubagent
+        ? formatSubagentDisplayTitle(thread.title)
+        : thread.title;
 
   return (
     <div

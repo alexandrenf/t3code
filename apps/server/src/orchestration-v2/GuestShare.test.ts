@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  ChatAttachmentId,
   CommandId,
   GuestMessageId,
   GuestShareId,
@@ -13,11 +14,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as GuestShareDecider from "./GuestShareDecider.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -353,4 +356,160 @@ it.effect("brings a settled thread back when its guest sends a request", () =>
     assert.isNull(thread.settledOverride);
     assert.isNull(thread.settledAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "revokes pre-existing guest share and releases pending attachments when attached as a managed worker",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* setup;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const orchestratorThreadId = ThreadId.make("thread:guest-share-orchestrator");
+      const attachmentId = ChatAttachmentId.make("attachment-guest-pending-1");
+
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-guest-share-orchestrator"),
+        threadId: orchestratorThreadId,
+        projectId: ProjectId.make("project:guest-share"),
+        title: "Orchestrator",
+        role: "orchestrator",
+        modelSelection: { instanceId, model: "gpt-5.1-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-share.redeem",
+        commandId: CommandId.make("redeem-before-attach"),
+        threadId,
+        shareId,
+        guestName: "Sam",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.submit",
+        commandId: CommandId.make("submit-before-attach"),
+        threadId,
+        shareId,
+        guestMessageId,
+        text: "With attachment",
+        attachments: [
+          {
+            type: "image",
+            id: attachmentId,
+            name: "screen.png",
+            mimeType: "image/png",
+            sizeBytes: 128,
+          },
+        ],
+      });
+
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("attach-shared-thread"),
+        threadId,
+        managedByThreadId: orchestratorThreadId,
+      });
+
+      const attached = yield* projections.getThread(threadId);
+      assert.equal(attached.managedByThreadId, orchestratorThreadId);
+      assert.isNull(attached.guestShare ?? null);
+
+      const pendingEffects = yield* outbox.listByCommandId(CommandId.make("attach-shared-thread"));
+      const deleteEffect = pendingEffects.find(
+        (entry) =>
+          entry.request.type === "attachment.cleanup" &&
+          entry.request.attachmentIds.includes(attachmentId),
+      );
+      assert.isDefined(deleteEffect);
+
+      // Detaching must not resurrect the revoked guest share.
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("detach-shared-thread"),
+        threadId,
+        managedByThreadId: null,
+      });
+      const detached = yield* projections.getThread(threadId);
+      assert.isNull(detached.guestShare ?? null);
+      assert.isNull(detached.managedByThreadId ?? null);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "rejects guest message send, redeem, and submit on orchestrator and managed workers",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* setup;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      yield* orchestrator.dispatch({
+        type: "thread.guest-share.redeem",
+        commandId: CommandId.make("redeem-disallowed"),
+        threadId,
+        shareId,
+        guestName: "Sam",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.submit",
+        commandId: CommandId.make("submit-disallowed"),
+        threadId,
+        shareId,
+        guestMessageId,
+        text: "Hello",
+      });
+      const baseThread = yield* projections.getThread(threadId);
+      const now = yield* DateTime.now;
+
+      for (const disallowed of [
+        { ...baseThread, role: "orchestrator" as const },
+        {
+          ...baseThread,
+          role: "worker" as const,
+          managedByThreadId: ThreadId.make("thread:orch-owner"),
+        },
+      ]) {
+        const sendResult = GuestShareDecider.decideGuestMessageSend({
+          thread: disallowed,
+          guestMessageId,
+          now,
+        });
+        assert.isTrue(Result.isFailure(sendResult));
+
+        const submitResult = GuestShareDecider.decideGuestShareCommand({
+          thread: disallowed,
+          command: {
+            type: "thread.guest-message.submit",
+            commandId: CommandId.make("submit-blocked"),
+            threadId: disallowed.id,
+            shareId,
+            guestMessageId: GuestMessageId.make("guest-message:two"),
+            text: "Blocked",
+          },
+          now,
+        });
+        assert.isTrue(Result.isFailure(submitResult));
+
+        const redeemResult = GuestShareDecider.decideGuestShareCommand({
+          thread: {
+            ...disallowed,
+            guestShare: disallowed.guestShare
+              ? { ...disallowed.guestShare, guestName: null }
+              : null,
+          },
+          command: {
+            type: "thread.guest-share.redeem",
+            commandId: CommandId.make("redeem-blocked"),
+            threadId: disallowed.id,
+            shareId,
+            guestName: "Mallory",
+          },
+          now,
+        });
+        assert.isTrue(Result.isFailure(redeemResult));
+      }
+    }).pipe(Effect.provide(layerTest)),
 );

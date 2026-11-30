@@ -1568,6 +1568,9 @@ const make = Effect.gen(function* () {
                 commandId: input.commandId,
                 threadId: candidateThreadId,
                 expectedEmpty: true,
+                ...(input.managedByThreadId === undefined
+                  ? {}
+                  : { managedByThreadId: input.managedByThreadId }),
               })
             : threads.dispatch({
                 type: "thread.create",

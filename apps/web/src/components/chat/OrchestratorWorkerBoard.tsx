@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/project-orchestrator";
 import {
   isAtomCommandInterrupted,
+  settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -16,12 +17,13 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { FileTextIcon, RotateCcwIcon, VolumeXIcon } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useThreadShells } from "../../state/entities";
+import { useQuietThreadShells } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -51,7 +53,7 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
 }) {
   const { orchestratorRef, projectId, onNavigateToThread, onOpenProjectInstructions } = props;
   const gt = useGT();
-  const threads = useThreadShells();
+  const threads = useQuietThreadShells();
   const canOperate = useEnvironmentScope(
     orchestratorRef.environmentId,
     AuthOrchestrationOperateScope,
@@ -60,6 +62,7 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
     reportFailure: false,
   });
   const [isStartingFresh, setIsStartingFresh] = useState(false);
+  const confirmingFreshRef = useRef(false);
 
   const workers = sortOrchestratorWorkersForBoard(getOrchestratorWorkers(threads, orchestratorRef));
   const counts = summarizeOrchestratorWorkers(workers);
@@ -85,7 +88,20 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
   };
 
   const handleFreshSession = async () => {
-    if (!canOperate || isStartingFresh) return;
+    if (!canOperate || isStartingFresh || confirmingFreshRef.current) return;
+    confirmingFreshRef.current = true;
+    const confirmMessage = [
+      gt("Start a fresh Orchestrator session?"),
+      gt(
+        "This starts a new conversation with a clean context. Active managed workers remain attached to the Orchestrator.",
+      ),
+    ].join("\n");
+    const api = readLocalApi();
+    const confirmed = api
+      ? await settlePromise(() => api.dialogs.confirm(confirmMessage))
+      : { _tag: "Success" as const, value: window.confirm(confirmMessage) };
+    confirmingFreshRef.current = false;
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
     setIsStartingFresh(true);
     const result = await ensureOrchestrator({
       environmentId: orchestratorRef.environmentId,
@@ -147,12 +163,12 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
             onClick={() => void handleFreshSession()}
           >
             <RotateCcwIcon aria-hidden />
-            <T>Fresh session</T>
+            {isStartingFresh ? <T>Starting…</T> : <T>Fresh session</T>}
           </Button>
         </div>
       </div>
       {workers.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto">
           {workers.map((worker) => {
             const chipStatus = resolveOrchestratorWorkerChipStatus(worker);
             const muted = worker.orchestratorMuted === true;

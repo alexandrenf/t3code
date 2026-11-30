@@ -145,8 +145,27 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
   return kind === "user_input" ? "user_input" : "approval";
 }
 
+function managedWorkerRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
+  if (
+    thread.managedByThreadId === undefined ||
+    thread.managedByThreadId === null ||
+    thread.orchestratorMuted === true ||
+    thread.archivedAt !== null ||
+    thread.deletedAt !== null
+  ) {
+    return null;
+  }
+  const kind = thread.pendingRuntimeRequest?.kind;
+  if (kind === undefined || kind === "auth_refresh") {
+    return null;
+  }
+  return kind === "user_input" ? "user_input" : "approval";
+}
+
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
-  subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
+  subagentRequest(thread) !== null ||
+  sideChatRequest(thread) !== null ||
+  managedWorkerRequest(thread) !== null;
 
 /**
  * The threads to flag for a subagent's live approval, up its
@@ -192,21 +211,14 @@ function pendingSubagentRequestsByThread(
       if (request !== null) flag(parentId, request, new Set([child.id]));
       continue;
     }
+    const workerRequest = managedWorkerRequest(child);
     if (
+      workerRequest !== null &&
       child.managedByThreadId !== undefined &&
       child.managedByThreadId !== null &&
-      child.orchestratorMuted !== true &&
-      child.pendingRuntimeRequest !== null
+      requests.get(child.managedByThreadId) !== "approval"
     ) {
-      const workerRequest: RolledUpRequest | null =
-        child.pendingRuntimeRequest.kind === "user_input"
-          ? "user_input"
-          : child.pendingRuntimeRequest.kind === "auth_refresh"
-            ? null
-            : "approval";
-      if (workerRequest !== null && requests.get(child.managedByThreadId) !== "approval") {
-        requests.set(child.managedByThreadId, workerRequest);
-      }
+      requests.set(child.managedByThreadId, workerRequest);
     }
   }
   for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
@@ -221,25 +233,40 @@ const sameRequests = (
   [...right].every(([threadId, request]) => left.get(threadId) === request);
 
 export function childThreadInputsTitle(
-  children: ReadonlyArray<Pick<EnvironmentThreadShell, "hasPendingApprovals" | "lineage">>,
+  children: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "hasPendingApprovals" | "lineage" | "managedByThreadId">
+  >,
   resolve: MFunctionType = mFallback,
 ): string {
   const approvals = children.filter((child) => child.hasPendingApprovals).length;
   const need = approvals === 0 ? "input" : approvals === children.length ? "approval" : "you";
   const sideChats = children.filter((child) => child.lineage.sideChat === true).length;
-  const kind = sideChats === children.length ? "sideChat" : sideChats === 0 ? "subagent" : "thread";
+  const workers = children.filter(
+    (child) =>
+      child.lineage.sideChat !== true &&
+      child.managedByThreadId !== undefined &&
+      child.managedByThreadId !== null,
+  ).length;
+  const kind =
+    sideChats === children.length
+      ? "sideChat"
+      : workers === children.length
+        ? "worker"
+        : sideChats === 0 && workers === 0
+          ? "subagent"
+          : "thread";
   const count = children.length;
   if (count === 1) {
     return resolve(
       msg(
-        "{kind, select, sideChat {{need, select, input {Side chat needs input} approval {Side chat needs approval} other {Side chat needs you}}} other {{need, select, input {Subagent needs input} approval {Subagent needs approval} other {Subagent needs you}}}}",
+        "{kind, select, sideChat {{need, select, input {Side chat needs input} approval {Side chat needs approval} other {Side chat needs you}}} worker {{need, select, input {Worker needs input} approval {Worker needs approval} other {Worker needs you}}} other {{need, select, input {Subagent needs input} approval {Subagent needs approval} other {Subagent needs you}}}}",
         { kind, need },
       ),
     );
   }
   return resolve(
     msg(
-      "{kind, select, sideChat {{need, select, input {{count} side chats need input} approval {{count} side chats need approval} other {{count} side chats need you}}} subagent {{need, select, input {{count} subagents need input} approval {{count} subagents need approval} other {{count} subagents need you}}} other {{need, select, input {{count} threads need input} approval {{count} threads need approval} other {{count} threads need you}}}}",
+      "{kind, select, sideChat {{need, select, input {{count} side chats need input} approval {{count} side chats need approval} other {{count} side chats need you}}} worker {{need, select, input {{count} workers need input} approval {{count} workers need approval} other {{count} workers need you}}} subagent {{need, select, input {{count} subagents need input} approval {{count} subagents need approval} other {{count} subagents need you}}} other {{need, select, input {{count} threads need input} approval {{count} threads need approval} other {{count} threads need you}}}}",
       { kind, need, count: String(count) },
     ),
   );
@@ -558,7 +585,9 @@ export function createEnvironmentThreadShellAtoms(input: {
           } else if (
             thread.managedByThreadId !== undefined &&
             thread.managedByThreadId !== null &&
-            thread.orchestratorMuted !== true
+            thread.orchestratorMuted !== true &&
+            thread.archivedAt === null &&
+            thread.deletedAt === null
           ) {
             addChild({ environmentId, threadId: thread.managedByThreadId }, environmentId, thread);
           }
@@ -573,12 +602,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           if (seen.has(childKey)) continue;
           seen.add(childKey);
           pending.push(childKey);
-          const isManagedWorker =
-            thread.managedByThreadId !== undefined && thread.managedByThreadId !== null;
-          if (
-            asksParent(thread) ||
-            (isManagedWorker && thread.pendingRuntimeRequest?.kind === "user_input")
-          ) {
+          if (asksParent(thread)) {
             next.push(
               scopedThread(environmentId, thread, get(pendingSubagentRequestsAtom(environmentId))),
             );

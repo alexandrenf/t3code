@@ -1,0 +1,89 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, type LocalApi, ProjectId, ThreadId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import { readLocalApi } from "../../localApi";
+import { useQuietThreadShells } from "../../state/entities";
+import { useEnvironmentScope } from "../../state/session";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { makeThreadFixture } from "../../test-fixtures";
+import { OrchestratorWorkerBoard } from "./OrchestratorWorkerBoard";
+
+vi.mock("../../localApi", { spy: true });
+vi.mock("../../state/entities", { spy: true });
+vi.mock("../../state/session", { spy: true });
+vi.mock("../../state/use-orchestration-command", { spy: true });
+
+describe("OrchestratorWorkerBoard", () => {
+  const envId = EnvironmentId.make("local");
+  const projectId = ProjectId.make("proj-1");
+  const orchId = ThreadId.make("orch-1");
+  const orchestratorRef = scopeThreadRef(envId, orchId);
+
+  it("confirms before starting a fresh session, shows Starting… while pending, and caps chip container height", async () => {
+    const worker = makeThreadFixture({
+      id: ThreadId.make("worker-1"),
+      environmentId: envId,
+      projectId,
+      title: "Worker Alpha",
+      managedByThreadId: orchId,
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([worker]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+
+    const confirmMock = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    vi.mocked(readLocalApi).mockReturnValue({
+      dialogs: { confirm: confirmMock },
+    } as unknown as LocalApi);
+
+    let resolveEnsure!: (
+      value: AsyncResult.AsyncResult<{ readonly threadId: ThreadId }, never>,
+    ) => void;
+    const ensureSpy = vi.fn(
+      () =>
+        new Promise<AsyncResult.AsyncResult<{ readonly threadId: ThreadId }, never>>((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+    vi.mocked(useOrchestrationCommand).mockReturnValue(ensureSpy as never);
+    const onNavigate = vi.fn();
+
+    await using screen = await render(
+      <OrchestratorWorkerBoard
+        orchestratorRef={orchestratorRef}
+        projectId={projectId}
+        onNavigateToThread={onNavigate}
+      />,
+    );
+
+    const chip = screen.getByTestId("orchestrator-worker-chip-worker-1").element();
+    expect(chip.parentElement?.className).toContain("max-h-24");
+    expect(chip.parentElement?.className).toContain("overflow-y-auto");
+
+    const freshBtn = screen.getByRole("button", { name: "Fresh session" });
+
+    // Cancelling confirmation does not invoke ensureOrchestrator.
+    await userEvent.click(freshBtn);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0]?.[0]).toContain("remain attached");
+    expect(ensureSpy).not.toHaveBeenCalled();
+
+    // Confirming invokes ensureOrchestrator and shows Starting… while pending.
+    await userEvent.click(freshBtn);
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    await expect.element(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    expect(ensureSpy).toHaveBeenCalledExactlyOnceWith({
+      environmentId: envId,
+      input: { projectId, freshSession: true },
+    });
+
+    const nextOrchId = ThreadId.make("orch-2");
+    resolveEnsure(AsyncResult.success({ threadId: nextOrchId }));
+    await vi.waitFor(() =>
+      expect(onNavigate).toHaveBeenCalledWith(scopeThreadRef(envId, nextOrchId)),
+    );
+  });
+});

@@ -14,7 +14,6 @@ import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { getProjectOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -86,6 +85,7 @@ import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import {
+  resolveOrchestratorInitProject,
   threadListV2ListItemsAreEqual,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
@@ -416,23 +416,20 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozePresetsByEnvironmentId,
     pinningEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
+    projectOrchestrationEnvironmentIds,
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
-  const orchestratorInitProject = (() => {
-    if (hasSearchQuery || v2ScopedProjectGroup === null) return null;
-    const scopedProject =
-      v2ScopedProjectGroup.projectRefs
-        .map((ref) => projectByKey.get(scopedProjectKey(ref.environmentId, ref.projectId)))
-        .find((project): project is EnvironmentProject => project !== undefined) ?? null;
-    if (scopedProject === null) return null;
-    return getProjectOrchestratorThread(props.threads, scopedProject) === null
-      ? scopedProject
-      : null;
-  })();
+  const orchestratorInitProject = resolveOrchestratorInitProject({
+    searchQuery: props.searchQuery,
+    projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
+    projectByKey,
+    threads: props.threads,
+    projectOrchestrationEnvironmentIds,
+  });
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -611,10 +608,13 @@ export function HomeScreen(props: HomeScreenProps) {
         snoozePresets={snoozePresetsByEnvironmentId.get(thread.environmentId)}
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
+        projectOrchestrationSupported={projectOrchestrationEnvironmentIds.has(thread.environmentId)}
         reorderSupported={
-          item.item.pinned
-            ? pinReorderEnvironmentIds.has(thread.environmentId)
-            : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+          item.item.isOrchestrator || item.item.indentedUnderOrchestrator
+            ? false
+            : item.item.pinned
+              ? pinReorderEnvironmentIds.has(thread.environmentId)
+              : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
         }
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}

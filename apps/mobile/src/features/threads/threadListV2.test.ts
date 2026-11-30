@@ -383,6 +383,68 @@ describe("getThreadListV2OrderedSection", () => {
       ),
     ).toEqual(["pinned-first", "pinned-later"]);
   });
+
+  it("excludes orchestrators and grouped managed workers while keeping ungrouped workers", () => {
+    const visibleOrchId = ThreadId.make("orch-visible");
+    const archivedOrchId = ThreadId.make("orch-archived");
+    const threads = [
+      makeThread({
+        id: visibleOrchId,
+        title: "Orchestrator",
+        role: "orchestrator",
+        pinnedAt: NOW,
+        pinOrderKey: "a",
+        activeOrderKey: "a",
+      }),
+      makeThread({
+        id: ThreadId.make("grouped-pinned-worker"),
+        title: "Grouped pinned worker",
+        managedByThreadId: visibleOrchId,
+        pinnedAt: NOW,
+        pinOrderKey: "b",
+      }),
+      makeThread({
+        id: ThreadId.make("grouped-active-worker"),
+        title: "Grouped active worker",
+        managedByThreadId: visibleOrchId,
+        activeOrderKey: "b",
+      }),
+      makeThread({
+        id: archivedOrchId,
+        title: "Archived orchestrator",
+        role: "orchestrator",
+        archivedAt: NOW,
+      }),
+      makeThread({
+        id: ThreadId.make("ungrouped-worker"),
+        title: "Ungrouped worker",
+        managedByThreadId: archivedOrchId,
+        activeOrderKey: "c",
+      }),
+      makeThread({
+        id: ThreadId.make("pinned-regular"),
+        title: "Pinned regular",
+        pinnedAt: NOW,
+        pinOrderKey: "c",
+      }),
+      makeThread({
+        id: ThreadId.make("active-regular"),
+        title: "Active regular",
+        activeOrderKey: "d",
+      }),
+    ];
+
+    expect(
+      getThreadListV2OrderedSection({ threads, section: "pinned", now: NOW }).map(
+        (thread) => thread.id,
+      ),
+    ).toEqual(["pinned-regular"]);
+    expect(
+      getThreadListV2OrderedSection({ threads, section: "active", now: NOW }).map(
+        (thread) => thread.id,
+      ),
+    ).toEqual(["ungrouped-worker", "active-regular"]);
+  });
 });
 
 describe("buildThreadListV2Items", () => {

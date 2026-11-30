@@ -28,6 +28,7 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
@@ -128,6 +129,8 @@ function makeProjection(input: {
 
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
+  getThreadShell: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"] = () =>
+    Effect.succeed(null),
 ) {
   return Layer.succeed(
     ProjectionStore.ProjectionStoreV2,
@@ -144,7 +147,7 @@ function layerProjectionStore(
       listActiveThreads: () => Effect.die("unused listActiveThreads"),
       listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
       readShellSnapshot: () => Effect.die("unused readShellSnapshot"),
-      getThreadShell: () => Effect.die("unused getThreadShell"),
+      getThreadShell,
       getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
@@ -470,5 +473,109 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
         updatedAt: "2026-11-23T14:02:17.000Z",
       },
     ]);
+  }),
+);
+
+it.effect("steers with project role/instructions appContext alongside MCP app context", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:steer-project-app-context");
+    const sessionId = ProviderSessionId.make("provider-session:steer-project-app-context");
+    const providerTurnId = ProviderTurnId.make("provider-turn:steer-project-app-context");
+    const attemptId = RunAttemptId.make("run-attempt:steer-project-app-context");
+    const providerThread = {
+      id: ProviderThreadId.make("provider-thread:steer-project-app-context"),
+      driver,
+      providerInstanceId,
+      providerSessionId: sessionId,
+    } as OrchestrationV2ProviderThread;
+    const projection = makeProjection({ now, threadId, providerThread, providerTurnId, attemptId });
+    const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+    const runtime = {
+      instanceId: providerInstanceId,
+      driver,
+      providerSessionId: sessionId,
+      steerTurn: (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+        Effect.sync(() => void steered.push(input)),
+    } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    const layerControl = ProviderTurnControlService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerProjectionStore(
+            () =>
+              Effect.succeed({
+                providerThread,
+                providerTurn: projection.providerTurns[0],
+                attempt: projection.attempts[0],
+                message: {
+                  id: MessageId.make("message:steer-project-app-context"),
+                  text: "Use the updated rule.",
+                  attachments: [],
+                  createdBy: "user",
+                  creationSource: "web",
+                } as unknown as NonNullable<
+                  ProjectionStore.ProjectionProviderControlContext["message"]
+                >,
+                run: {
+                  id: RunId.make("run:steer-project-app-context"),
+                  status: "running",
+                  activeAttemptId: attemptId,
+                } as OrchestrationV2Run,
+              }),
+            () =>
+              Effect.succeed({
+                ...projection.thread,
+                role: "orchestrator",
+                managedByThreadId: null,
+              } as never),
+          ),
+          layerSessions(sessionId, runtime),
+          Layer.mock(EventSink.EventSinkV2)({}),
+          Layer.mock(McpAppModelContext.McpAppModelContext)({
+            forThread: () =>
+              Effect.succeed([
+                {
+                  itemId: "turn-item:call-2",
+                  server: "tools",
+                  tool: "picker",
+                  text: "Pressed: green",
+                  updatedAt: "2026-11-23T14:02:17.000Z",
+                },
+              ]),
+          }),
+        ),
+      ),
+      Layer.provide(
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () =>
+            Effect.succeedSome({
+              projectId: projection.thread.projectId,
+              instructions: "Updated mid-turn rule.",
+              pinnedContext: [],
+            } as never),
+        }),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+      yield* control.steer({
+        threadId,
+        providerSessionId: sessionId,
+        providerThreadId: providerThread.id,
+        providerTurnId,
+        messageId: MessageId.make("message:steer-project-app-context"),
+      });
+    }).pipe(Effect.provide(layerControl));
+
+    assert.equal(steered.length, 1);
+    assert.deepEqual(
+      steered[0]?.appContext?.map((entry) => ({ key: entry.key, kind: entry.kind })),
+      [
+        { key: "t3_project_orchestrator_role", kind: "application" },
+        { key: "t3_project_instructions_01", kind: "application" },
+        { key: "mcp_app_turn-item_call-2", kind: undefined },
+      ],
+    );
   }),
 );

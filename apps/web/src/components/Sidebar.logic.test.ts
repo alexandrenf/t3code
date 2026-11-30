@@ -1979,4 +1979,174 @@ describe("project orchestrator sidebar ordering and folder dot", () => {
       "attention",
     );
   });
+
+  it("matches orchestratorThreadId with orchestratorEnvironmentId across environments", () => {
+    const remoteEnv = EnvironmentId.make("environment-remote");
+    const sharedId = ThreadId.make("shared-thread-id");
+    const remoteRegular = makeThreadFixture({
+      id: sharedId,
+      environmentId: remoteEnv,
+    });
+    const localOrchestrator = makeThreadFixture({
+      id: sharedId,
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+    });
+    const localWorker = makeThreadFixture({
+      id: ThreadId.make("local-worker"),
+      environmentId: localEnvironmentId,
+      managedByThreadId: sharedId,
+    });
+
+    const arranged = orderProjectFolderThreads({
+      threads: [remoteRegular, localWorker, localOrchestrator],
+      orchestratorThreadId: sharedId,
+      orchestratorEnvironmentId: localEnvironmentId,
+    });
+
+    expect(arranged.orchestrator).toBe(localOrchestrator);
+    expect(arranged.threads).toEqual([localOrchestrator, localWorker, remoteRegular]);
+  });
+
+  it("excludes nested managed workers from active reordering and plans drops against top-level threads", () => {
+    const serverConfigs = new Map([[localEnvironmentId, { environment: {} } as never]]);
+    const standaloneA = makeThreadFixture({
+      id: ThreadId.make("standalone-a"),
+      environmentId: localEnvironmentId,
+      activeOrderKey: "b",
+    });
+    const orchestrator = makeThreadFixture({
+      id: ThreadId.make("orch-dnd"),
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+      activeOrderKey: "d",
+    });
+    const worker = makeThreadFixture({
+      id: ThreadId.make("worker-dnd"),
+      environmentId: localEnvironmentId,
+      managedByThreadId: orchestrator.id,
+      activeOrderKey: "z",
+    });
+    const standaloneB = makeThreadFixture({
+      id: ThreadId.make("standalone-b"),
+      environmentId: localEnvironmentId,
+      activeOrderKey: "f",
+    });
+
+    const arranged = orderThreadsWithOrchestrators([
+      standaloneA,
+      orchestrator,
+      standaloneB,
+      worker,
+    ]);
+    const { draggableThreadKeys, activeReorderableThreadKeys } =
+      resolveSidebarReorderableThreadKeys({
+        threads: arranged.threads,
+        serverConfigs,
+        connectedEnvironmentIds: [localEnvironmentId],
+        excludedActiveKeys: arranged.nestedWorkerKeys,
+      });
+
+    const keyOf = (t: Pick<Thread, "environmentId" | "id">) =>
+      scopedThreadKey(scopeThreadRef(t.environmentId, t.id));
+    const aKey = keyOf(standaloneA);
+    const orchKey = keyOf(orchestrator);
+    const workerKey = keyOf(worker);
+    const bKey = keyOf(standaloneB);
+
+    expect(draggableThreadKeys.has(workerKey)).toBe(true);
+    expect(activeReorderableThreadKeys.has(workerKey)).toBe(false);
+
+    const items: SidebarListItem[] = [
+      { kind: "marker", marker: "pinned-header" },
+      { kind: "marker", marker: "pinned-divider" },
+      { kind: "marker", marker: "active-placeholder" },
+      ...arranged.threads.map((t) => ({
+        kind: "thread" as const,
+        key: keyOf(t),
+        section: "active" as const,
+      })),
+      { kind: "marker", marker: "settled-header" },
+      { kind: "marker", marker: "settled-placeholder" },
+    ];
+    const activeKeysById = new Map(
+      arranged.threads.map((t) => [keyOf(t), activeThreadSortKey(t)] as const),
+    );
+    const topLevelActiveOrder = arranged.threads
+      .map(keyOf)
+      .filter((key) => !arranged.nestedWorkerKeys.has(key));
+
+    // Dragging standaloneB over orchestrator only assigns a key to standaloneB (no inverted-key re-spread).
+    const targetAboveOrch = resolveSidebarDropTarget(items, bKey, orchKey)!;
+    const planAboveOrch = planSidebarThreadDrop({
+      activeKey: bKey,
+      activeSection: "active",
+      target: targetAboveOrch,
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      reorderableKeys: draggableThreadKeys,
+      activeOrder: topLevelActiveOrder,
+      activeKeysById,
+      activeReorderableKeys: activeReorderableThreadKeys,
+      excludedActiveKeys: arranged.nestedWorkerKeys,
+    });
+    expect(planAboveOrch.kind).toBe("move-active");
+    if (planAboveOrch.kind === "move-active") {
+      expect(planAboveOrch.order).toEqual([aKey, bKey, orchKey]);
+      expect(planAboveOrch.assignments.map((a) => a.id)).toEqual([bKey]);
+    }
+
+    // Dropping standaloneB directly onto the nested worker leaves top-level order unchanged.
+    const targetOnWorker = resolveSidebarDropTarget(items, bKey, workerKey)!;
+    const planOnWorker = planSidebarThreadDrop({
+      activeKey: bKey,
+      activeSection: "active",
+      target: targetOnWorker,
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      reorderableKeys: draggableThreadKeys,
+      activeOrder: topLevelActiveOrder,
+      activeKeysById,
+      activeReorderableKeys: activeReorderableThreadKeys,
+      excludedActiveKeys: arranged.nestedWorkerKeys,
+    });
+    expect(planOnWorker).toEqual({ kind: "none" });
+
+    // Dragging a nested worker within Active is ignored, but pinning it still works.
+    const workerWithinActive = resolveSidebarDropTarget(items, workerKey, aKey)!;
+    expect(
+      planSidebarThreadDrop({
+        activeKey: workerKey,
+        activeSection: "active",
+        target: workerWithinActive,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        reorderableKeys: draggableThreadKeys,
+        activeOrder: topLevelActiveOrder,
+        activeKeysById,
+        activeReorderableKeys: activeReorderableThreadKeys,
+        excludedActiveKeys: arranged.nestedWorkerKeys,
+      }),
+    ).toEqual({ kind: "none" });
+
+    const workerToPinned = resolveSidebarDropTarget(
+      items,
+      workerKey,
+      "sidebar-marker-pinned-header",
+    )!;
+    expect(
+      planSidebarThreadDrop({
+        activeKey: workerKey,
+        activeSection: "active",
+        target: workerToPinned,
+        pinnedOrder: [],
+        pinnedKeysById: new Map(),
+        reorderableKeys: draggableThreadKeys,
+        activeOrder: topLevelActiveOrder,
+        activeKeysById,
+        activeReorderableKeys: activeReorderableThreadKeys,
+        excludedActiveKeys: arranged.nestedWorkerKeys,
+      }).kind,
+    ).toBe("pin");
+  });
 });

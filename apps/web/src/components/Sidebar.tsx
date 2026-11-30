@@ -568,18 +568,11 @@ function useSidebarThreads(input: {
           const arranged = orderProjectFolderThreads({
             threads: folder.threads,
             orchestratorThreadId: groupOrchestrator?.id ?? null,
+            orchestratorEnvironmentId: groupOrchestrator?.environmentId ?? null,
           });
-          const collapsedHiddenBase = arranged.threads.filter(
+          const collapsedHidden = arranged.threads.filter(
             (thread) => threadShellKey(thread) !== routeRowThreadKey,
           );
-          const collapsedHidden =
-            groupOrchestrator !== null &&
-            threadShellKey(groupOrchestrator) !== routeRowThreadKey &&
-            !collapsedHiddenBase.some(
-              (thread) => threadShellKey(thread) === threadShellKey(groupOrchestrator),
-            )
-              ? [groupOrchestrator, ...collapsedHiddenBase]
-              : collapsedHiddenBase;
           return {
             group: folder.group,
             collapsed,
@@ -598,6 +591,12 @@ function useSidebarThreads(input: {
       ? (arrangedActive?.nestedWorkerKeys ?? [])
       : projectFolders.flatMap((folder) => [...folder.nestedWorkerKeys]),
   );
+  const activeReorderableThreadKeys =
+    nestedWorkerKeys.size === 0
+      ? partition.activeReorderableThreadKeys
+      : new Set(
+          [...partition.activeReorderableThreadKeys].filter((key) => !nestedWorkerKeys.has(key)),
+        );
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
@@ -619,6 +618,7 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    activeReorderableThreadKeys,
     activeThreads: displayActiveThreads,
     nestedWorkerKeys,
     threads,
@@ -659,7 +659,9 @@ function useSidebarThreads(input: {
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
-    activeKeys: displayActiveThreads.map(threadShellKey),
+    activeKeys: displayActiveThreads
+      .map(threadShellKey)
+      .filter((key) => !nestedWorkerKeys.has(key)),
     pinnedKeysById: new Map(
       threads.map((thread) => [threadShellKey(thread), thread.pinOrderKey ?? null] as const),
     ),
@@ -2283,6 +2285,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             activeOrder: activeKeys,
             activeKeysById,
             activeReorderableKeys: activeReorderableThreadKeys,
+            excludedActiveKeys: nestedWorkerKeys,
             activeTimeOrdered: workingShelfEnabled,
           }).kind !== "none"
         );
@@ -2317,6 +2320,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeOrder: activeKeys,
       activeKeysById,
       activeReorderableKeys: activeReorderableThreadKeys,
+      excludedActiveKeys: nestedWorkerKeys,
       activeTimeOrdered: workingShelfEnabled,
     });
     if (plan.kind === "none") return;
@@ -3890,14 +3894,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           if (showPinnedOrchestratorRow) {
+                            const existingOrchestratorKey =
+                              existingOrchestrator !== null
+                                ? threadShellKey(existingOrchestrator)
+                                : null;
                             items.push(
                               <SidebarProjectOrchestratorRow
                                 key={`project-orchestrator:${folder.group.projectKey}`}
                                 group={folder.group}
                                 navigationParent={folderRowId}
                                 isActive={
-                                  existingOrchestrator !== null &&
-                                  routeRowThreadKey === threadShellKey(existingOrchestrator)
+                                  existingOrchestratorKey !== null &&
+                                  routeRowThreadKey === existingOrchestratorKey &&
+                                  !threadByKey.has(existingOrchestratorKey)
                                 }
                                 disabled={
                                   existingOrchestrator === null &&

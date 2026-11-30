@@ -5,7 +5,14 @@ import {
   type ProjectPinnedContextKind,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { FileTextIcon, GlobeIcon, PlusIcon, StickyNoteIcon, Trash2Icon } from "lucide-react";
+import {
+  CircleAlertIcon,
+  FileTextIcon,
+  GlobeIcon,
+  PlusIcon,
+  StickyNoteIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { useProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
@@ -14,6 +21,7 @@ import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useServerConfigs } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -56,12 +64,13 @@ export function ProjectOrchestratorSettings({
   const { updateProjectGroup } = useProjectGroupUpdate();
 
   const nonScratchMembers = members.filter((member) => !member.isScratch);
+  const capableMembers = nonScratchMembers.filter(
+    (member) =>
+      serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
+      true,
+  );
   const capableMember =
-    nonScratchMembers.find(
-      (member) =>
-        serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
-        true,
-    ) ??
+    capableMembers[0] ??
     nonScratchMembers.find((member) => member.orchestratorThreadId != null) ??
     nonScratchMembers[0] ??
     null;
@@ -82,6 +91,9 @@ export function ProjectOrchestratorSettings({
       : null,
   );
 
+  const detailsLoaded =
+    detailsQuery.data !== null && !detailsQuery.isPending && detailsQuery.error === null;
+  const canEdit = canEditGroup && detailsLoaded && capableMembers.length > 0;
   const serverInstructions = detailsQuery.data?.instructions ?? "";
   const pinnedContext = detailsQuery.data?.pinnedContext ?? [];
 
@@ -105,18 +117,19 @@ export function ProjectOrchestratorSettings({
   if (!shouldRender) return null;
 
   const handleSaveInstructions = async () => {
-    if (!canEditGroup || isSavingInstructions || !isInstructionsDirty || isInstructionsOverLimit) {
+    if (!canEdit || isSavingInstructions || !isInstructionsDirty || isInstructionsOverLimit) {
       return;
     }
     setIsSavingInstructions(true);
     const normalized = instructionsValue.trim().length === 0 ? null : instructionsValue;
     const result = await updateProjectGroup(
-      nonScratchMembers,
+      capableMembers,
       { instructions: normalized },
       gt("Failed to save project instructions"),
     );
     setIsSavingInstructions(false);
     if (result._tag === "Success") {
+      setInstructionsDraft(null);
       detailsQuery.refresh();
       toastManager.add({
         type: "success",
@@ -126,9 +139,8 @@ export function ProjectOrchestratorSettings({
   };
 
   const canAddPinned =
-    canEditGroup &&
+    canEdit &&
     !isSavingPinned &&
-    !detailsQuery.isPending &&
     pinnedContext.length < PROJECT_PINNED_CONTEXT_MAX &&
     newLabel.trim().length > 0 &&
     newValue.trim().length > 0;
@@ -144,7 +156,7 @@ export function ProjectOrchestratorSettings({
     };
     setIsSavingPinned(true);
     const result = await updateProjectGroup(
-      nonScratchMembers,
+      capableMembers,
       { pinnedContext: [...pinnedContext, entry] },
       gt("Failed to add pinned context"),
     );
@@ -157,10 +169,10 @@ export function ProjectOrchestratorSettings({
   };
 
   const handleRemovePinnedContext = async (entryId: string) => {
-    if (!canEditGroup || isSavingPinned) return;
+    if (!canEdit || isSavingPinned) return;
     setIsSavingPinned(true);
     const result = await updateProjectGroup(
-      nonScratchMembers,
+      capableMembers,
       { pinnedContext: pinnedContext.filter((entry) => entry.id !== entryId) },
       gt("Failed to remove pinned context"),
     );
@@ -172,6 +184,28 @@ export function ProjectOrchestratorSettings({
 
   return (
     <SettingsSection id="project-orchestrator" title={gt("Project Orchestrator & Instructions")}>
+      {detailsQuery.error !== null ? (
+        <div className="px-3 py-3 sm:px-4">
+          <Alert variant="error">
+            <CircleAlertIcon aria-hidden />
+            <AlertTitle>
+              <T>Could not load project instructions and pinned context</T>
+            </AlertTitle>
+            <AlertDescription>{detailsQuery.error}</AlertDescription>
+            <AlertAction>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={detailsQuery.isPending}
+                onClick={() => detailsQuery.refresh()}
+              >
+                <T>Retry</T>
+              </Button>
+            </AlertAction>
+          </Alert>
+        </div>
+      ) : null}
       <SettingsRow
         title={gt("Instructions")}
         description={gt(
@@ -184,7 +218,7 @@ export function ProjectOrchestratorSettings({
             rows={5}
             aria-label={gt("Project instructions")}
             placeholder={gt("Add architecture notes, conventions, or coordination rules…")}
-            disabled={!canEditGroup || isSavingInstructions || detailsQuery.isPending}
+            disabled={!canEdit || isSavingInstructions}
             maxLength={PROJECT_INSTRUCTIONS_MAX_LENGTH}
             value={instructionsValue}
             onChange={(event) =>
@@ -206,11 +240,7 @@ export function ProjectOrchestratorSettings({
               size="sm"
               variant="default"
               disabled={
-                !canEditGroup ||
-                isSavingInstructions ||
-                !isInstructionsDirty ||
-                isInstructionsOverLimit ||
-                detailsQuery.isPending
+                !canEdit || isSavingInstructions || !isInstructionsDirty || isInstructionsOverLimit
               }
               onClick={() => void handleSaveInstructions()}
             >
@@ -253,7 +283,7 @@ export function ProjectOrchestratorSettings({
                     type="button"
                     size="icon-xs"
                     variant="ghost-muted"
-                    disabled={!canEditGroup || isSavingPinned}
+                    disabled={!canEdit || isSavingPinned}
                     aria-label={gt("Remove pinned context {label}", { label: entry.label })}
                     onClick={() => void handleRemovePinnedContext(entry.id)}
                   >
@@ -272,7 +302,7 @@ export function ProjectOrchestratorSettings({
               <div className="w-full shrink-0 sm:w-36">
                 <Select
                   value={newKind}
-                  disabled={!canEditGroup || isSavingPinned}
+                  disabled={!canEdit || isSavingPinned}
                   onValueChange={(value) => {
                     if (isPinnedContextKind(value)) setNewKind(value);
                   }}
@@ -298,7 +328,7 @@ export function ProjectOrchestratorSettings({
                 className="flex-1"
                 aria-label={gt("Pinned context label")}
                 placeholder={gt("Label (e.g. Architecture doc)")}
-                disabled={!canEditGroup || isSavingPinned}
+                disabled={!canEdit || isSavingPinned}
                 maxLength={160}
                 value={newLabel}
                 onChange={(event) => setNewLabel(event.target.value)}
@@ -312,7 +342,7 @@ export function ProjectOrchestratorSettings({
                   className="flex-1"
                   aria-label={gt("Pinned context value")}
                   placeholder={gt("Note content…")}
-                  disabled={!canEditGroup || isSavingPinned}
+                  disabled={!canEdit || isSavingPinned}
                   value={newValue}
                   onChange={(event) => setNewValue(event.target.value)}
                 />
@@ -326,7 +356,7 @@ export function ProjectOrchestratorSettings({
                       ? gt("Relative or absolute file path…")
                       : gt("https://example.com/spec")
                   }
-                  disabled={!canEditGroup || isSavingPinned}
+                  disabled={!canEdit || isSavingPinned}
                   value={newValue}
                   onChange={(event) => setNewValue(event.target.value)}
                 />

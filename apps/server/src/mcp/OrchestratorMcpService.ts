@@ -4065,6 +4065,21 @@ const make = Effect.gen(function* () {
             `Orchestrator thread ${orchestratorThreadId} was not found.`,
           );
         }
+        if (orchestrator.id !== parent?.thread.id) {
+          yield* assertTargetWithinLimits(limits, orchestrator);
+        }
+        if (orchestrator.archivedAt !== null) {
+          return yield* failure(
+            "invalid_request",
+            `Orchestrator thread ${orchestrator.id} is archived and cannot manage workers.`,
+          );
+        }
+        if (orchestrator.role !== "orchestrator") {
+          return yield* failure(
+            "invalid_request",
+            `Thread ${orchestrator.id} is not a Project Orchestrator thread.`,
+          );
+        }
         if (orchestrator.projectId !== target.projectId) {
           return yield* failure(
             "invalid_request",

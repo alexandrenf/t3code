@@ -119,7 +119,7 @@ export class OrchestratorThreadReactor extends Context.Service<
   OrchestratorThreadReactor,
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
-    readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
+    readonly handle: (event: OrchestrationV2DomainEvent, sequence?: number) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/OrchestratorThreadReactor") {}
 
@@ -137,7 +137,90 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
   const orchestratorLock = yield* KeyedLock.make<ThreadId>();
   const coalesceTimers = yield* FiberMap.make<ThreadId>();
   const pendingByOrchestrator = new Map<ThreadId, Array<PendingMilestone>>();
+  const scheduledFlush = new Set<ThreadId>();
   const notablePrStates = new Map<string, NotablePullRequestState>();
+  const wokenRequestKeys = new Map<
+    string,
+    { readonly orchestratorThreadId: ThreadId; readonly workerThreadId: ThreadId }
+  >();
+  const workerToOrchestrator = new Map<ThreadId, ThreadId>();
+
+  const withLocks = <A, E, R>(
+    keys: ReadonlyArray<ThreadId>,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => {
+    const uniqueSorted = Array.from(new Set(keys)).toSorted();
+    return uniqueSorted.reduceRight((inner, key) => orchestratorLock.withLock(key, inner), effect);
+  };
+
+  const hasNotablePrStates = (threadId: ThreadId): boolean => {
+    const prefix = `${threadId}:`;
+    for (const key of notablePrStates.keys()) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  };
+
+  const pruneNotablePrStates = (threadId: ThreadId): void => {
+    const prefix = `${threadId}:`;
+    for (const key of notablePrStates.keys()) {
+      if (key.startsWith(prefix)) {
+        notablePrStates.delete(key);
+      }
+    }
+  };
+
+  const removePendingMilestonesForWorker = (
+    orchestratorThreadId: ThreadId,
+    workerThreadId: ThreadId,
+  ): void => {
+    const existing = pendingByOrchestrator.get(orchestratorThreadId);
+    if (existing === undefined) return;
+    const kept = existing.filter((item) => item.workerThreadId !== workerThreadId);
+    if (kept.length === 0) {
+      pendingByOrchestrator.delete(orchestratorThreadId);
+    } else {
+      pendingByOrchestrator.set(orchestratorThreadId, kept);
+    }
+  };
+
+  const removeWokenRequests = (
+    predicate: (entry: {
+      readonly orchestratorThreadId: ThreadId;
+      readonly workerThreadId: ThreadId;
+    }) => boolean,
+  ): void => {
+    for (const [key, entry] of wokenRequestKeys.entries()) {
+      if (predicate(entry)) {
+        wokenRequestKeys.delete(key);
+      }
+    }
+  };
+
+  const findOrchestratorsForWorker = Effect.fnUntraced(function* (workerThreadId: ThreadId) {
+    const orchestratorIds = new Set<ThreadId>();
+    const tracked = workerToOrchestrator.get(workerThreadId);
+    if (tracked !== undefined) {
+      orchestratorIds.add(tracked);
+    }
+    for (const [orchId, items] of pendingByOrchestrator.entries()) {
+      if (items.some((item) => item.workerThreadId === workerThreadId)) {
+        orchestratorIds.add(orchId);
+      }
+    }
+    for (const entry of wokenRequestKeys.values()) {
+      if (entry.workerThreadId === workerThreadId) {
+        orchestratorIds.add(entry.orchestratorThreadId);
+      }
+    }
+    const persisted = yield* ledger
+      .listOrchestratorsForWorker(workerThreadId)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ThreadId>));
+    for (const orchId of persisted) {
+      orchestratorIds.add(orchId);
+    }
+    return Array.from(orchestratorIds);
+  });
 
   const dispatchBreakerTrippedNotice = Effect.fn("OrchestratorThreadReactor.breakerNotice")(
     function* (
@@ -232,7 +315,16 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
     }> = [];
 
     for (const workerThreadId of workerOrder) {
-      const items = milestonesByWorker.get(workerThreadId)!;
+      const existingEntry = yield* ledger.getEntry(orchestratorThreadId, workerThreadId);
+      const items = milestonesByWorker
+        .get(workerThreadId)!
+        .filter(
+          (item) =>
+            item.eventKind !== "run_terminal" ||
+            item.runId === null ||
+            existingEntry?.lastWokenRunId !== item.runId,
+        );
+      if (items.length === 0) continue;
       const latestRunId =
         items.reduce<RunId | null>((latest, item) => item.runId ?? latest, null) ?? null;
       const maxSequence = items.reduce((max, item) => Math.max(max, item.sequence), 0);
@@ -324,43 +416,51 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       if (coalesceWindowMs > 0) {
         yield* Effect.sleep(Duration.millis(coalesceWindowMs));
       }
-      yield* orchestratorLock.withLock(
+      const done = yield* orchestratorLock.withLock(
         orchestratorThreadId,
-        flushBatchOnce(orchestratorThreadId).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("flushing coalesced orchestrator worker wake failed", {
-              orchestratorThreadId,
-              cause,
-            }),
-          ),
-        ),
+        Effect.gen(function* () {
+          yield* flushBatchOnce(orchestratorThreadId).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("flushing coalesced orchestrator worker wake failed", {
+                orchestratorThreadId,
+                cause,
+              }),
+            ),
+          );
+          const remaining = pendingByOrchestrator.get(orchestratorThreadId);
+          if (remaining === undefined || remaining.length === 0) {
+            scheduledFlush.delete(orchestratorThreadId);
+            return true;
+          }
+          return false;
+        }),
       );
-      const remaining = pendingByOrchestrator.get(orchestratorThreadId);
-      if (remaining === undefined || remaining.length === 0) {
+      if (done) {
         return;
       }
     }
   });
 
-  const enqueueCoalescedMilestone = Effect.fnUntraced(function* (
-    orchestratorThreadId: ThreadId,
-    milestone: PendingMilestone,
-  ) {
-    const existing = pendingByOrchestrator.get(orchestratorThreadId) ?? [];
-    const idx = existing.findIndex((item) => item.key === milestone.key);
-    if (idx >= 0) {
-      existing[idx] = milestone;
-    } else {
-      existing.push(milestone);
-    }
-    pendingByOrchestrator.set(orchestratorThreadId, existing);
-    yield* FiberMap.run(
-      coalesceTimers,
-      orchestratorThreadId,
-      runCoalescedFlush(orchestratorThreadId),
-      { onlyIfMissing: true },
-    );
-  });
+  const enqueueCoalescedMilestone = Effect.fn("OrchestratorThreadReactor.enqueueMilestone")(
+    function* (orchestratorThreadId: ThreadId, milestone: PendingMilestone) {
+      const existing = pendingByOrchestrator.get(orchestratorThreadId) ?? [];
+      const idx = existing.findIndex((item) => item.key === milestone.key);
+      if (idx >= 0) {
+        existing[idx] = milestone;
+      } else {
+        existing.push(milestone);
+      }
+      pendingByOrchestrator.set(orchestratorThreadId, existing);
+      if (!scheduledFlush.has(orchestratorThreadId)) {
+        scheduledFlush.add(orchestratorThreadId);
+        yield* FiberMap.run(
+          coalesceTimers,
+          orchestratorThreadId,
+          runCoalescedFlush(orchestratorThreadId),
+        );
+      }
+    },
+  );
 
   const cancelQueuedRequestWake = Effect.fn("OrchestratorThreadReactor.cancelQueuedRequestWake")(
     function* (orchestratorThreadId: ThreadId, requestId: RuntimeRequestId) {
@@ -398,6 +498,22 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       sequence: number,
       now: DateTime.Utc,
     ) {
+      const key = requestWakeKey(orchestrator.id, request.id);
+      if (wokenRequestKeys.has(key)) {
+        return;
+      }
+      const messageId = MessageId.make(`message:orchestrator-worker-request:${key}`);
+      const existingMessages = yield* projections
+        .getMessagesById(orchestrator.id, [messageId])
+        .pipe(Effect.orElseSucceed(() => []));
+      if (existingMessages.length > 0) {
+        wokenRequestKeys.set(key, {
+          orchestratorThreadId: orchestrator.id,
+          workerThreadId: worker.id,
+        });
+        return;
+      }
+
       const isQuestion = request.kind === "user_input";
       const label = workerLabelOf(worker);
       const decision = yield* ledger.recordAutoWake({
@@ -407,6 +523,10 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         sequence,
         now,
         maxConsecutiveAutoTurns,
+      });
+      wokenRequestKeys.set(key, {
+        orchestratorThreadId: orchestrator.id,
+        workerThreadId: worker.id,
       });
       if (!decision.allowed) {
         if (decision.justTripped) {
@@ -420,7 +540,6 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         }
         return;
       }
-      const key = requestWakeKey(orchestrator.id, request.id);
       const text = isQuestion
         ? `Managed worker "${label}" (${worker.id}) asked a question (requestId ${request.id}). Read it with t3_pending_request action read, threadId ${worker.id}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or project instructions; otherwise escalate to the user.`
         : `Managed worker "${label}" (${worker.id}) is awaiting human approval (${request.kind}, requestId ${request.id}). Approvals require the user; escalate to the user so they can review and respond in that worker thread.`;
@@ -428,7 +547,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         type: "message.dispatch",
         commandId: CommandId.make(`server:orchestrator-worker-request:${key}`),
         threadId: orchestrator.id,
-        messageId: MessageId.make(`message:orchestrator-worker-request:${key}`),
+        messageId,
         text,
         notification: {
           source: {
@@ -469,16 +588,60 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
 
   // Runs for every domain event; non-milestone events return before touching SQLite or timers.
   const handleLocked = Effect.fnUntraced(
-    function* (event: OrchestrationV2DomainEvent) {
+    function* (event: OrchestrationV2DomainEvent, sequence: number) {
       switch (event.type) {
         case "thread.metadata-updated": {
-          if (event.payload.managedByThreadId === null) {
+          if (event.payload.managedByThreadId == null) {
+            const affected = yield* findOrchestratorsForWorker(event.threadId);
             yield* ledger.clearWorker(event.threadId);
+            for (const orchId of affected) {
+              removePendingMilestonesForWorker(orchId, event.threadId);
+            }
+            removeWokenRequests((entry) => entry.workerThreadId === event.threadId);
+            workerToOrchestrator.delete(event.threadId);
+            pruneNotablePrStates(event.threadId);
+            return;
           }
+          const nextOrchestratorId = event.payload.managedByThreadId;
+          const affected = yield* findOrchestratorsForWorker(event.threadId);
+          const stale = affected.filter((id) => id !== nextOrchestratorId);
+          if (stale.length > 0) {
+            yield* ledger.clearWorker(event.threadId, {
+              exceptOrchestratorThreadId: nextOrchestratorId,
+            });
+            for (const oldOrchId of stale) {
+              removePendingMilestonesForWorker(oldOrchId, event.threadId);
+            }
+            removeWokenRequests(
+              (entry) =>
+                entry.workerThreadId === event.threadId &&
+                entry.orchestratorThreadId !== nextOrchestratorId,
+            );
+            pruneNotablePrStates(event.threadId);
+          }
+          workerToOrchestrator.set(event.threadId, nextOrchestratorId);
           return;
         }
         case "thread.deleted": {
+          const affected = yield* findOrchestratorsForWorker(event.threadId);
           yield* ledger.clearWorker(event.threadId);
+          yield* ledger.clearOrchestrator(event.threadId);
+          pendingByOrchestrator.delete(event.threadId);
+          for (const orchId of affected) {
+            removePendingMilestonesForWorker(orchId, event.threadId);
+          }
+          removeWokenRequests(
+            (entry) =>
+              entry.orchestratorThreadId === event.threadId ||
+              entry.workerThreadId === event.threadId,
+          );
+          workerToOrchestrator.delete(event.threadId);
+          for (const [workerId, orchId] of workerToOrchestrator.entries()) {
+            if (orchId === event.threadId) {
+              workerToOrchestrator.delete(workerId);
+            }
+          }
+          pruneNotablePrStates(event.threadId);
           return;
         }
         case "message.updated": {
@@ -518,6 +681,12 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
             return;
           }
 
+          workerToOrchestrator.set(worker.id, worker.managedByThreadId);
+          const existingEntry = yield* ledger.getEntry(worker.managedByThreadId, worker.id);
+          if (existingEntry?.lastWokenRunId === event.payload.id) {
+            return;
+          }
+
           const label = workerLabelOf(worker);
           const outcome: OrchestrationV2Notification["outcome"] =
             status === "completed" ? "completed" : status === "failed" ? "failed" : "cancelled";
@@ -528,7 +697,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
             workerTitle: label,
             eventKind: "run_terminal",
             runId: event.payload.id,
-            sequence: eventSequenceOf(event),
+            sequence,
             outcome,
             line: `Worker "${label}" (${worker.id}) run ${event.payload.id} ${status}.`,
             summaryFragment: `Worker "${label}" ${status}`,
@@ -551,8 +720,10 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           const worker = yield* projections.findThread(event.threadId);
           if (worker === null || worker.managedByThreadId == null) return;
           const orchestratorThreadId = worker.managedByThreadId;
+          workerToOrchestrator.set(worker.id, orchestratorThreadId);
 
           if (request.status !== "pending") {
+            wokenRequestKeys.delete(requestWakeKey(orchestratorThreadId, request.id));
             yield* cancelQueuedRequestWake(orchestratorThreadId, request.id);
             return;
           }
@@ -560,6 +731,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
 
           const stored = yield* projections.getRuntimeRequest(event.threadId, request.id);
           if (stored !== undefined && stored.status !== "pending") {
+            wokenRequestKeys.delete(requestWakeKey(orchestratorThreadId, request.id));
             yield* cancelQueuedRequestWake(orchestratorThreadId, request.id);
             return;
           }
@@ -571,7 +743,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
             orchestrator,
             worker,
             stored ?? request,
-            eventSequenceOf(event),
+            sequence,
             event.occurredAt,
           );
           return;
@@ -583,13 +755,13 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
               ? event.payload
               : yield* projections.findThread(event.threadId);
           if (!isActiveManagedWorker(worker)) return;
+          workerToOrchestrator.set(worker.id, worker.managedByThreadId);
 
           const links =
             event.type === "thread.pull-request-link-updated"
               ? [event.payload]
               : (event.payload.pullRequests ?? []);
           const label = workerLabelOf(worker);
-          const sequence = eventSequenceOf(event);
 
           for (const link of links) {
             const stateKey = `${worker.id}:${link.host}:${link.repository}:${link.number}`;
@@ -639,33 +811,71 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       ),
   );
 
-  const lockKeyOf = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+  const lockKeysOf = Effect.fnUntraced(function* (
+    event: OrchestrationV2DomainEvent,
+  ): Effect.fn.Return<ReadonlyArray<ThreadId>, unknown, never> {
     switch (event.type) {
-      case "thread.metadata-updated":
-        return event.payload.managedByThreadId === null ? event.threadId : null;
-      case "thread.deleted":
-        return event.threadId;
-      case "message.updated": {
-        if (event.payload.role !== "user" || event.payload.createdBy !== "user") return null;
+      case "thread.created": {
+        if (event.payload.managedByThreadId != null && event.payload.role !== "orchestrator") {
+          workerToOrchestrator.set(event.threadId, event.payload.managedByThreadId);
+        }
+        return [];
+      }
+      case "thread.metadata-updated": {
+        if (event.payload.managedByThreadId === undefined) {
+          if (!workerToOrchestrator.has(event.threadId) && !hasNotablePrStates(event.threadId)) {
+            return [];
+          }
+        }
+        const affected = yield* findOrchestratorsForWorker(event.threadId);
+        if (event.payload.managedByThreadId == null) {
+          if (affected.length === 0 && !hasNotablePrStates(event.threadId)) {
+            return [];
+          }
+          return affected.length > 0 ? affected : [event.threadId];
+        }
+        const nextOrchestratorId = event.payload.managedByThreadId;
+        const stale = affected.filter((id) => id !== nextOrchestratorId);
+        if (stale.length === 0) {
+          workerToOrchestrator.set(event.threadId, nextOrchestratorId);
+          return [];
+        }
+        return [...stale, nextOrchestratorId];
+      }
+      case "thread.deleted": {
         const thread = yield* projections.findThread(event.threadId);
-        if (thread === null) return null;
-        return thread.role === "orchestrator" ? thread.id : (thread.managedByThreadId ?? null);
+        const affected = yield* findOrchestratorsForWorker(event.threadId);
+        const keys: Array<ThreadId> = [event.threadId, ...affected];
+        if (thread?.managedByThreadId != null) {
+          keys.push(thread.managedByThreadId);
+        }
+        return keys;
+      }
+      case "message.updated": {
+        if (event.payload.role !== "user" || event.payload.createdBy !== "user") return [];
+        const thread = yield* projections.findThread(event.threadId);
+        if (thread === null) return [];
+        const key = thread.role === "orchestrator" ? thread.id : (thread.managedByThreadId ?? null);
+        return key === null ? [] : [key];
       }
       case "run.created": {
         const thread = yield* projections.findThread(event.threadId);
-        if (thread === null) return null;
-        return thread.role === "orchestrator" ? thread.id : (thread.managedByThreadId ?? null);
+        if (thread === null) return [];
+        const key = thread.role === "orchestrator" ? thread.id : (thread.managedByThreadId ?? null);
+        return key === null ? [] : [key];
       }
       case "run.updated": {
         if (
           !TERMINAL_RUN_STATUSES.has(event.payload.status as "completed" | "failed" | "interrupted")
         ) {
-          return null;
+          return [];
         }
         const thread = yield* projections.findThread(event.threadId);
-        return thread !== null && thread.role !== "orchestrator"
-          ? (thread.managedByThreadId ?? null)
-          : null;
+        const key =
+          thread !== null && thread.role !== "orchestrator"
+            ? (thread.managedByThreadId ?? null)
+            : null;
+        return key === null ? [] : [key];
       }
       case "runtime-request.updated": {
         if (
@@ -679,33 +889,38 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
               | "permission",
           )
         ) {
-          return null;
+          return [];
         }
         const thread = yield* projections.findThread(event.threadId);
-        return thread !== null && thread.role !== "orchestrator"
-          ? (thread.managedByThreadId ?? null)
-          : null;
+        const key =
+          thread !== null && thread.role !== "orchestrator"
+            ? (thread.managedByThreadId ?? null)
+            : null;
+        return key === null ? [] : [key];
       }
-      case "thread.pull-request-synced":
-        return event.payload.role !== "orchestrator"
-          ? (event.payload.managedByThreadId ?? null)
-          : null;
+      case "thread.pull-request-synced": {
+        const key =
+          event.payload.role !== "orchestrator" ? (event.payload.managedByThreadId ?? null) : null;
+        return key === null ? [] : [key];
+      }
       case "thread.pull-request-link-updated": {
         const thread = yield* projections.findThread(event.threadId);
-        return thread !== null && thread.role !== "orchestrator"
-          ? (thread.managedByThreadId ?? null)
-          : null;
+        const key =
+          thread !== null && thread.role !== "orchestrator"
+            ? (thread.managedByThreadId ?? null)
+            : null;
+        return key === null ? [] : [key];
       }
       default:
-        return null;
+        return [];
     }
   });
 
   const handle: OrchestratorThreadReactor["Service"]["handle"] = Effect.fnUntraced(
-    function* (event) {
-      const key = yield* lockKeyOf(event);
-      if (key === null) return;
-      yield* orchestratorLock.withLock(key, handleLocked(event));
+    function* (event, sequence) {
+      const keys = yield* lockKeysOf(event);
+      if (keys.length === 0) return;
+      yield* withLocks(keys, handleLocked(event, sequence ?? eventSequenceOf(event)));
     },
     (effect, event) =>
       effect.pipe(
@@ -723,20 +938,33 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
     "OrchestratorThreadReactor.start",
   )(function* () {
     const streamFibers = yield* FiberSet.make<void, never>();
+    const liveEvents = yield* engine
+      .openLiveStoredEvents()
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("opening orchestrator live event stream failed", { cause }).pipe(
+            Effect.as(Stream.empty),
+          ),
+        ),
+      );
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) =>
-        lockKeyOf(event).pipe(
-          Effect.flatMap((key) =>
-            key === null
+      Stream.runForEach(liveEvents, (stored) =>
+        lockKeysOf(stored.event).pipe(
+          Effect.flatMap((keys) =>
+            keys.length === 0
               ? Effect.void
-              : FiberSet.run(streamFibers, orchestratorLock.withLock(key, handleLocked(event)), {
-                  startImmediately: true,
-                }).pipe(Effect.asVoid),
+              : FiberSet.run(
+                  streamFibers,
+                  withLocks(keys, handleLocked(stored.event, stored.sequence)),
+                  {
+                    startImmediately: true,
+                  },
+                ).pipe(Effect.asVoid),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning("resolving orchestrator lock key failed", {
-              eventType: event.type,
-              threadId: event.threadId,
+              eventType: stored.event.type,
+              threadId: stored.event.threadId,
               cause,
             }),
           ),
