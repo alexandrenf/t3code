@@ -7,7 +7,10 @@ import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 
 import { useProjects } from "../../state/entities";
@@ -105,7 +108,20 @@ export function HomeRouteScreen() {
     renameThread,
     regenerateThreadTitle,
     unsettleThread,
+    ensureProjectOrchestrator,
+    attachThreadToOrchestrator,
+    detachThreadFromOrchestrator,
+    setThreadOrchestratorMuted,
   } = useThreadListActions();
+  const handleEnsureProjectOrchestrator = async (project: EnvironmentProject) => {
+    const threadId = await ensureProjectOrchestrator(project);
+    if (threadId !== null) {
+      selectThreadRoute({
+        environmentId: String(project.environmentId),
+        threadId: String(threadId),
+      });
+    }
+  };
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
@@ -204,6 +220,10 @@ export function HomeRouteScreen() {
           onMoveThread={moveThread}
           onRenameThread={renameThread}
           onRegenerateThreadTitle={regenerateThreadTitle}
+          onEnsureProjectOrchestrator={handleEnsureProjectOrchestrator}
+          onAttachThreadToOrchestrator={attachThreadToOrchestrator}
+          onDetachThreadFromOrchestrator={detachThreadFromOrchestrator}
+          onSetThreadOrchestratorMuted={setThreadOrchestratorMuted}
           onEnvironmentChange={setSelectedEnvironmentId}
           onProjectChange={setSelectedProjectKey}
           onOpenSettings={() => selectTab("settings")}

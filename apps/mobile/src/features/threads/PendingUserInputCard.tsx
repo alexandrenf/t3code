@@ -67,6 +67,8 @@ export interface PendingUserInputCardProps {
   ) => void;
   readonly onSubmit: () => Promise<unknown>;
   readonly onDismiss: () => Promise<unknown>;
+  /** Renders in normal document flow instead of overlaying the bar, for scroll lists. */
+  readonly inline?: boolean;
 }
 
 function proseDirectionStyle(text: string, setDirection: TextDirection | undefined) {
@@ -401,6 +403,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       ) : null}
     </Animated.View>
   );
+  if (props.inline) {
+    return <View onLayout={props.onLayout}>{props.collapsed ? bar : card}</View>;
+  }
   return (
     <Animated.View
       className="relative"

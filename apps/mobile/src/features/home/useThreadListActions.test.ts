@@ -146,6 +146,26 @@ vi.mock("../../state/thread-order", () => ({
     };
   },
 }));
+vi.mock("../../state/projects", () => ({
+  environmentProjects: {
+    projectAtom: () => "project-atom",
+  },
+  projectEnvironment: {
+    ensureOrchestrator: async (request: {
+      environmentId: string;
+      input: { projectId: string };
+    }) => {
+      if (!state.scopes.get(request.environmentId)?.has(AuthOrchestrationOperateScope)) {
+        return AsyncResult.failure(Cause.fail(new Error("Thread operation denied")));
+      }
+      return AsyncResult.success({
+        projectId: request.input.projectId,
+        threadId: ThreadId.make("orchestrator-thread"),
+        created: true,
+      });
+    },
+  },
+}));
 vi.mock("../../state/threads", () => ({
   environmentThreadShells: { threadShellsAtom: "thread-shells" },
   steadyNavigationThreadShellsAtom: "thread-shells",

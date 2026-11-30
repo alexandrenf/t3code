@@ -1,10 +1,14 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { getProjectOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, type ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
 import { msg } from "gt-react-native";
@@ -21,6 +25,7 @@ import { environmentServerConfigsAtom } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
+import { environmentProjects, projectEnvironment } from "../../state/projects";
 import {
   environmentThreadShells,
   steadyNavigationThreadShellsAtom,
@@ -264,6 +269,13 @@ export function useThreadListActions(): {
   ) => Promise<boolean>;
   readonly renameThread: (thread: EnvironmentThreadShell) => void;
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly ensureProjectOrchestrator: (project: EnvironmentProject) => Promise<ThreadId | null>;
+  readonly attachThreadToOrchestrator: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly detachThreadFromOrchestrator: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly setThreadOrchestratorMuted: (
+    thread: EnvironmentThreadShell,
+    muted: boolean,
+  ) => Promise<boolean>;
 } {
   const executeAction = useThreadActionExecutor();
   const snoozeMutation = useAtomCommand(threadEnvironment.snooze, { reportFailure: false });
@@ -274,6 +286,9 @@ export function useThreadListActions(): {
     reportFailure: false,
   });
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const ensureOrchestratorMutation = useAtomCommand(projectEnvironment.ensureOrchestrator, {
     reportFailure: false,
   });
   const regenerateTitle = useAtomCommand(threadEnvironment.regenerateTitle, {
@@ -831,6 +846,128 @@ export function useThreadListActions(): {
     return moved;
   };
 
+  const ensureProjectOrchestrator = async (
+    project: EnvironmentProject,
+  ): Promise<ThreadId | null> => {
+    if (!readEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope)) {
+      Dialog.alert(
+        m(msg("Could not open Orchestrator")),
+        m(msg("This connection cannot change threads.")),
+      );
+      return null;
+    }
+    selectionHaptic();
+    const result = await ensureOrchestratorMutation({
+      environmentId: project.environmentId,
+      input: { projectId: project.id },
+    });
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      Dialog.alert(
+        m(msg("Could not open Orchestrator")),
+        error instanceof Error && errorDisplayMessage(error, m) !== null
+          ? (errorDisplayMessage(error, m) ?? error.message)
+          : m(msg("The project orchestrator could not be initialized.")),
+      );
+      return null;
+    }
+    return result.value.threadId;
+  };
+
+  const attachThreadToOrchestrator = async (thread: EnvironmentThreadShell) => {
+    if (!checkThreadOperationPermission(thread, m(msg("Could not attach to Orchestrator")))) {
+      return false;
+    }
+    selectionHaptic();
+    const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+    const project = appAtomRegistry.get(
+      environmentProjects.projectAtom({
+        environmentId: thread.environmentId,
+        projectId: thread.projectId,
+      }),
+    );
+    let orchestratorThreadId = getProjectOrchestratorThread(shells, project)?.id ?? null;
+    if (orchestratorThreadId === null) {
+      const ensured = await ensureOrchestratorMutation({
+        environmentId: thread.environmentId,
+        input: { projectId: thread.projectId },
+      });
+      if (ensured._tag === "Failure") {
+        const error = Cause.squash(ensured.cause);
+        Dialog.alert(
+          m(msg("Could not attach to Orchestrator")),
+          error instanceof Error && errorDisplayMessage(error, m) !== null
+            ? (errorDisplayMessage(error, m) ?? error.message)
+            : m(msg("The project orchestrator could not be initialized.")),
+        );
+        return false;
+      }
+      orchestratorThreadId = ensured.value.threadId;
+    }
+    const result = await updateThreadMetadata({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, managedByThreadId: orchestratorThreadId },
+    });
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      Dialog.alert(
+        m(msg("Could not attach to Orchestrator")),
+        error instanceof Error && errorDisplayMessage(error, m) !== null
+          ? (errorDisplayMessage(error, m) ?? error.message)
+          : m(msg("The thread could not be attached to the orchestrator.")),
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const detachThreadFromOrchestrator = async (thread: EnvironmentThreadShell) => {
+    if (!checkThreadOperationPermission(thread, m(msg("Could not detach from Orchestrator")))) {
+      return false;
+    }
+    selectionHaptic();
+    const result = await updateThreadMetadata({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, managedByThreadId: null },
+    });
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      Dialog.alert(
+        m(msg("Could not detach from Orchestrator")),
+        error instanceof Error && errorDisplayMessage(error, m) !== null
+          ? (errorDisplayMessage(error, m) ?? error.message)
+          : m(msg("The thread could not be detached from the orchestrator.")),
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const setThreadOrchestratorMuted = async (thread: EnvironmentThreadShell, muted: boolean) => {
+    const title = muted
+      ? m(msg("Could not mute orchestrator updates"))
+      : m(msg("Could not unmute orchestrator updates"));
+    if (!checkThreadOperationPermission(thread, title)) {
+      return false;
+    }
+    selectionHaptic();
+    const result = await updateThreadMetadata({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, orchestratorMuted: muted },
+    });
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      Dialog.alert(
+        title,
+        error instanceof Error && errorDisplayMessage(error, m) !== null
+          ? (errorDisplayMessage(error, m) ?? error.message)
+          : m(msg("The orchestrator mute setting could not be changed.")),
+      );
+      return false;
+    }
+    return true;
+  };
+
   const confirmDeleteThread = (thread: EnvironmentThreadShell) =>
     confirmThreadDeletion(executeAction, thread);
 
@@ -868,6 +1005,17 @@ export function useThreadListActions(): {
     ),
     regenerateThreadTitle: useStableCallback((thread: EnvironmentThreadShell) =>
       regenerateThreadTitle(liveThread(thread)),
+    ),
+    ensureProjectOrchestrator: useStableCallback(ensureProjectOrchestrator),
+    attachThreadToOrchestrator: useStableCallback((thread: EnvironmentThreadShell) =>
+      attachThreadToOrchestrator(liveThread(thread)),
+    ),
+    detachThreadFromOrchestrator: useStableCallback((thread: EnvironmentThreadShell) =>
+      detachThreadFromOrchestrator(liveThread(thread)),
+    ),
+    setThreadOrchestratorMuted: useStableCallback(
+      (thread: EnvironmentThreadShell, muted: boolean) =>
+        setThreadOrchestratorMuted(liveThread(thread), muted),
     ),
   };
 }

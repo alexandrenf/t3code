@@ -2,6 +2,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { getProjectOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
   useAppearancePreferences,
@@ -62,6 +63,7 @@ import { useFabScroll } from "../home/FabScrollContext";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
 import {
+  ThreadListV2OrchestratorInitRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -149,6 +151,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     moveThread,
     renameThread,
     regenerateThreadTitle,
+    ensureProjectOrchestrator,
+    attachThreadToOrchestrator,
+    detachThreadFromOrchestrator,
+    setThreadOrchestratorMuted,
   } = useThreadListActions();
   const pendingTasks = usePendingNewTasks();
   const launchingThreads = useLaunchingThreads(threads);
@@ -271,6 +277,17 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const orchestratorInitProject = (() => {
+    if (props.searchQuery.trim().length > 0 || selectedProjectScope === null) return null;
+    const scopedProject =
+      selectedProjectScope.projectRefs
+        .map((ref) => projectByKey.get(scopedProjectKey(ref.environmentId, ref.projectId)))
+        .find((project): project is EnvironmentProject => project !== undefined) ?? null;
+    if (scopedProject === null) return null;
+    return getProjectOrchestratorThread(launchingThreads, scopedProject) === null
+      ? scopedProject
+      : null;
+  })();
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -279,6 +296,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = useThreadListV2({
     threads: launchingThreads,
     pendingTasks,
+    orchestratorInitProject,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
     searchQuery: props.searchQuery,
@@ -377,8 +395,26 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
     return false;
   };
+  const handleEnsureProjectOrchestrator = async (project: EnvironmentProject) => {
+    const threadId = await ensureProjectOrchestrator(project);
+    if (threadId !== null) {
+      selectDetail({
+        name: "Thread",
+        params: { environmentId: String(project.environmentId), threadId: String(threadId) },
+      });
+    }
+  };
   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
     switch (item.type) {
+      case "v2-orchestrator-init":
+        return (
+          <ThreadListV2OrchestratorInitRow
+            pane="sidebar"
+            project={item.project}
+            showTrailingDivider={item.showTrailingDivider}
+            onEnsureOrchestrator={handleEnsureProjectOrchestrator}
+          />
+        );
       case "v2-pending": {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
@@ -424,6 +460,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             hasQueuedMessages={item.hasQueuedMessages}
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
+            isOrchestrator={item.item.isOrchestrator}
+            indentedUnderOrchestrator={item.item.indentedUnderOrchestrator}
+            orchestratorMuted={item.item.orchestratorMuted}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute ?? ""}
             snoozeWakeLabelText={item.snoozeWakeLabelText}
@@ -483,6 +522,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onPinThread={pinThread}
             onUnpinThread={unpinThread}
             onSetThreadAutoSettle={setThreadAutoSettle}
+            onAttachToOrchestrator={attachThreadToOrchestrator}
+            onDetachFromOrchestrator={detachThreadFromOrchestrator}
+            onSetOrchestratorMuted={setThreadOrchestratorMuted}
             onMoveThread={moveThread}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}

@@ -13,7 +13,14 @@ import {
   hasUnseenRunFailure,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { resolveThreadProviderStack } from "@t3tools/client-runtime/state/models";
 import {
   threadSearchMatchKey,
@@ -143,6 +150,41 @@ export function resolveThreadListV2SwipeActions(input: {
     primary,
     secondary: input.snoozeSupported && input.snoozable ? "snooze" : null,
   };
+}
+
+export function buildOrchestratorThreadMenuActions(
+  input: {
+    readonly thread: Pick<
+      EnvironmentThreadShell,
+      "role" | "managedByThreadId" | "orchestratorMuted"
+    >;
+  },
+  resolve: MessageResolver = m,
+): MenuAction[] {
+  if (isOrchestratorThread(input.thread)) return [];
+  if (isManagedWorkerThread(input.thread)) {
+    return [
+      {
+        id: input.thread.orchestratorMuted ? "orchestrator:unmute" : "orchestrator:mute",
+        title: input.thread.orchestratorMuted
+          ? resolve(msg("Unmute orchestrator updates"))
+          : resolve(msg("Mute orchestrator updates")),
+        image: input.thread.orchestratorMuted ? "bell" : "bell.slash",
+      },
+      {
+        id: "orchestrator:detach",
+        title: resolve(msg("Detach from Orchestrator")),
+        image: "minus.circle",
+      },
+    ];
+  }
+  return [
+    {
+      id: "orchestrator:attach",
+      title: resolve(msg("Attach to Orchestrator")),
+      image: "link",
+    },
+  ];
 }
 
 // Nested keeps iOS menus short: UIKit scrolls a taller menu, and that scroll
@@ -321,6 +363,8 @@ export function threadListV2RowAccessibilityLabel(
     readonly providerNameLabel: string | null;
     readonly hasQueuedMessages: boolean;
     readonly regeneratingTitle: boolean;
+    readonly isOrchestrator?: boolean;
+    readonly orchestratorMuted?: boolean;
   },
   resolve: MessageResolver = m,
 ): string {
@@ -332,7 +376,11 @@ export function threadListV2RowAccessibilityLabel(
         ? resolve(msg("Woke", { $context: "thread came back from snooze" }))
         : (input.statusLabel ?? input.timeLabel);
   return [
+    input.isOrchestrator
+      ? resolve(msg("Orchestrator", { $context: "project orchestrator role" }))
+      : null,
     input.title,
+    input.orchestratorMuted ? resolve(msg("Muted", { $context: "worker updates muted" })) : null,
     meta,
     input.providerNameLabel,
     input.hasQueuedMessages ? resolve(msg("messages queued to send")) : null,
@@ -415,6 +463,9 @@ export interface ThreadListV2Item {
   readonly pinned: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
+  readonly isOrchestrator?: boolean;
+  readonly indentedUnderOrchestrator?: boolean;
+  readonly orchestratorMuted?: boolean;
 }
 
 export interface ThreadListV2Layout {
@@ -481,7 +532,15 @@ export interface ThreadListV2SettledShelfListItem {
   readonly disabled: boolean;
 }
 
+export interface ThreadListV2OrchestratorInitListItem {
+  readonly type: "v2-orchestrator-init";
+  readonly key: string;
+  readonly project: EnvironmentProject;
+  readonly showTrailingDivider: boolean;
+}
+
 export type ThreadListV2ListItem =
+  | ThreadListV2OrchestratorInitListItem
   | ThreadListV2ThreadListItem
   | ThreadListV2PendingListItem
   | ThreadListV2WorkingShelfListItem
@@ -492,6 +551,7 @@ export function isThreadListV2ListItem(value: {
   readonly type: string;
 }): value is ThreadListV2ListItem {
   return (
+    value.type === "v2-orchestrator-init" ||
     value.type === "v2-thread" ||
     value.type === "v2-pending" ||
     value.type === "v2-working-shelf" ||
@@ -506,6 +566,13 @@ export function threadListV2ListItemsAreEqual(
   item: ThreadListV2ListItem,
 ): boolean {
   switch (item.type) {
+    case "v2-orchestrator-init":
+      return (
+        previous.type === "v2-orchestrator-init" &&
+        previous.key === item.key &&
+        previous.project === item.project &&
+        previous.showTrailingDivider === item.showTrailingDivider
+      );
     case "v2-thread":
       return (
         previous.type === "v2-thread" &&
@@ -515,6 +582,9 @@ export function threadListV2ListItemsAreEqual(
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
         previous.item.wokeAt === item.item.wokeAt &&
+        previous.item.isOrchestrator === item.item.isOrchestrator &&
+        previous.item.indentedUnderOrchestrator === item.item.indentedUnderOrchestrator &&
+        previous.item.orchestratorMuted === item.item.orchestratorMuted &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
         previous.snoozePresetMinute === item.snoozePresetMinute &&
@@ -581,6 +651,7 @@ function resolveThreadListV2ItemTimeLabel(
 export function buildThreadListV2ListItems(input: {
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
+  readonly orchestratorInitProject?: EnvironmentProject | null;
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
@@ -646,7 +717,22 @@ export function buildThreadListV2ListItems(input: {
   const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
-  const result: ThreadListV2ListItem[] = [...pendingItems, ...threadItems.slice(0, activeEnd)];
+  const orchestratorInitItems: ThreadListV2ListItem[] =
+    input.orchestratorInitProject != null
+      ? [
+          {
+            type: "v2-orchestrator-init",
+            key: `v2-orchestrator-init:${input.orchestratorInitProject.environmentId}:${input.orchestratorInitProject.id}`,
+            project: input.orchestratorInitProject,
+            showTrailingDivider: false,
+          },
+        ]
+      : [];
+  const result: ThreadListV2ListItem[] = [
+    ...orchestratorInitItems,
+    ...pendingItems,
+    ...threadItems.slice(0, activeEnd),
+  ];
   const shelfDisabled = input.shelfPreferencesLoading === true;
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({
@@ -679,7 +765,12 @@ export function buildThreadListV2ListItems(input: {
     result.push(...threadItems.slice(settledShelfHeaderIndex));
   }
   return result.map((entry, index) => {
-    if (entry.type !== "v2-thread" && entry.type !== "v2-pending") return entry;
+    if (
+      entry.type !== "v2-thread" &&
+      entry.type !== "v2-pending" &&
+      entry.type !== "v2-orchestrator-init"
+    )
+      return entry;
     const next = result[index + 1];
     const showTrailingDivider =
       next?.type === "v2-thread" || (next?.type === "v2-pending" && !next.showPendingDivider);
@@ -757,6 +848,7 @@ export function buildThreadListV2Items(input: {
     : null;
 
   const workingShelfEnabled = input.workingShelfEnabled === true;
+  const orchestrators: EnvironmentThreadShell[] = [];
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
@@ -812,6 +904,8 @@ export function buildThreadListV2Items(input: {
       queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
     if (supportsSettlement && thread.settledOverride === "settled" && !hasQueuedMessages) {
       settled.push(thread);
+    } else if (isOrchestratorThread(thread)) {
+      orchestrators.push(thread);
     } else if (thread.pinnedAt != null) {
       pinned.push(thread);
     } else if (workingShelfEnabled && (input.isWorking ?? isThreadWorking)(thread)) {
@@ -820,6 +914,20 @@ export function buildThreadListV2Items(input: {
       active.push(thread);
     }
   }
+
+  const orchestratorFlags = (
+    thread: EnvironmentThreadShell,
+    indentedUnderOrchestrator = false,
+  ): Pick<
+    ThreadListV2Item,
+    "isOrchestrator" | "indentedUnderOrchestrator" | "orchestratorMuted"
+  > => ({
+    ...(isOrchestratorThread(thread) ? { isOrchestrator: true } : {}),
+    ...(indentedUnderOrchestrator ? { indentedUnderOrchestrator: true } : {}),
+    ...(isManagedWorkerThread(thread) && thread.orchestratorMuted === true
+      ? { orchestratorMuted: true }
+      : {}),
+  });
 
   if (rankedMatches !== null) {
     // Searching lists every match by rank across shelves, as the palette and
@@ -847,6 +955,7 @@ export function buildThreadListV2Items(input: {
         pinned: pinnedThreads.has(thread),
         wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
         isLast: index === results.length - 1,
+        ...orchestratorFlags(thread),
       })),
       hiddenSettledCount: 0,
       listedSettledThreads: [],
@@ -861,10 +970,37 @@ export function buildThreadListV2Items(input: {
     };
   }
 
+  const orchestratorKeys = new Set(
+    orchestrators.map((thread) => `${thread.environmentId}:${thread.id}`),
+  );
+  const groupedWorkersByOrchestrator = new Map<string, EnvironmentThreadShell[]>();
+  const pullManagedWorkers = (bucket: EnvironmentThreadShell[]): EnvironmentThreadShell[] => {
+    if (orchestratorKeys.size === 0) return bucket;
+    const remaining: EnvironmentThreadShell[] = [];
+    for (const thread of bucket) {
+      const parentKey =
+        thread.managedByThreadId != null
+          ? `${thread.environmentId}:${thread.managedByThreadId}`
+          : null;
+      if (parentKey !== null && orchestratorKeys.has(parentKey)) {
+        const list = groupedWorkersByOrchestrator.get(parentKey) ?? [];
+        list.push(thread);
+        groupedWorkersByOrchestrator.set(parentKey, list);
+      } else {
+        remaining.push(thread);
+      }
+    }
+    return remaining;
+  };
+  const ungroupedPinned = pullManagedWorkers(pinned);
+  const ungroupedActive = pullManagedWorkers(active);
+  const ungroupedWorking = pullManagedWorkers(working);
+
+  const orderedOrchestrators = sortThreadsForListV2(orchestrators);
   const orderedActive = workingShelfEnabled
-    ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
-    : applyPendingThreadOrder(sortThreadsForListV2(active), "active", pending);
-  const orderedWorking = sortWorkingThreadsBySend(working);
+    ? sortInboxThreadsByReturn(ungroupedActive, input.inboxReturnAt)
+    : applyPendingThreadOrder(sortThreadsForListV2(ungroupedActive), "active", pending);
+  const orderedWorking = sortWorkingThreadsBySend(ungroupedWorking);
   const orderedSnoozed = [...snoozed].sort(
     (left, right) =>
       parseTimestampMs(left.snoozedUntil ?? "") - parseTimestampMs(right.snoozedUntil ?? ""),
@@ -908,8 +1044,41 @@ export function buildThreadListV2Items(input: {
         );
 
   const items: ThreadListV2Item[] = [];
+  for (const orchestrator of orderedOrchestrators) {
+    items.push({
+      thread: orchestrator,
+      variant: "card",
+      snoozed: false,
+      pinned: orchestrator.pinnedAt != null,
+      wokeAt: resolveThreadListV2WokeAt(orchestrator, { now }),
+      isLast: false,
+      ...orchestratorFlags(orchestrator),
+    });
+    const workers = groupedWorkersByOrchestrator.get(
+      `${orchestrator.environmentId}:${orchestrator.id}`,
+    );
+    if (workers && workers.length > 0) {
+      const pinnedWorkers = sortPinnedThreadsByOrderKey(
+        workers.filter((worker) => worker.pinnedAt != null),
+      );
+      const otherWorkers = sortThreadsForListV2(
+        workers.filter((worker) => worker.pinnedAt == null),
+      );
+      for (const worker of [...pinnedWorkers, ...otherWorkers]) {
+        items.push({
+          thread: worker,
+          variant: "card",
+          snoozed: false,
+          pinned: worker.pinnedAt != null,
+          wokeAt: resolveThreadListV2WokeAt(worker, { now }),
+          isLast: false,
+          ...orchestratorFlags(worker, true),
+        });
+      }
+    }
+  }
   for (const thread of applyPendingThreadOrder(
-    sortPinnedThreadsByOrderKey(pinned),
+    sortPinnedThreadsByOrderKey(ungroupedPinned),
     "pinned",
     pending,
   )) {
@@ -920,6 +1089,7 @@ export function buildThreadListV2Items(input: {
       pinned: true,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
+      ...orchestratorFlags(thread),
     });
   }
   for (const thread of orderedActive) {
@@ -930,6 +1100,7 @@ export function buildThreadListV2Items(input: {
       pinned: false,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
+      ...orchestratorFlags(thread),
     });
   }
   const workingShelfHeaderIndex = orderedWorking.length > 0 ? items.length : null;
@@ -941,6 +1112,7 @@ export function buildThreadListV2Items(input: {
       pinned: false,
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
+      ...orchestratorFlags(thread),
     });
   }
   const snoozedShelfHeaderIndex = orderedSnoozed.length > 0 ? items.length : null;
@@ -952,6 +1124,7 @@ export function buildThreadListV2Items(input: {
       pinned: false,
       wokeAt: null,
       isLast: false,
+      ...orchestratorFlags(thread),
     });
   }
   const settledShelfHeaderIndex = settledTotal > 0 ? items.length : null;
@@ -963,6 +1136,7 @@ export function buildThreadListV2Items(input: {
       pinned: false,
       wokeAt: null,
       isLast: false,
+      ...orchestratorFlags(thread),
     });
   }
   const last = items.at(-1);

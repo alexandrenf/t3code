@@ -14,6 +14,7 @@ import {
   type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { getProjectOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
@@ -73,6 +74,7 @@ import { threadListEnvironmentsAtom } from "../../state/presentation";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
+  ThreadListV2OrchestratorInitRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2SettledShelfHeader,
@@ -149,6 +151,13 @@ interface HomeScreenProps {
   ) => Promise<boolean>;
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly onEnsureProjectOrchestrator: (project: EnvironmentProject) => Promise<void>;
+  readonly onAttachThreadToOrchestrator: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly onDetachThreadFromOrchestrator: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  readonly onSetThreadOrchestratorMuted: (
+    thread: EnvironmentThreadShell,
+    muted: boolean,
+  ) => Promise<boolean>;
   readonly onSelectPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
@@ -413,6 +422,17 @@ export function HomeScreen(props: HomeScreenProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const orchestratorInitProject = (() => {
+    if (hasSearchQuery || v2ScopedProjectGroup === null) return null;
+    const scopedProject =
+      v2ScopedProjectGroup.projectRefs
+        .map((ref) => projectByKey.get(scopedProjectKey(ref.environmentId, ref.projectId)))
+        .find((project): project is EnvironmentProject => project !== undefined) ?? null;
+    if (scopedProject === null) return null;
+    return getProjectOrchestratorThread(props.threads, scopedProject) === null
+      ? scopedProject
+      : null;
+  })();
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -421,6 +441,7 @@ export function HomeScreen(props: HomeScreenProps) {
   } = useThreadListV2({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
+    orchestratorInitProject,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
     searchQuery: props.searchQuery,
@@ -462,6 +483,16 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [activateVisibleRows, swipeEnabled, threadListV2Items]);
 
   const renderV2Item = ({ item }: { readonly item: ThreadListV2ListItem }) => {
+    if (item.type === "v2-orchestrator-init") {
+      return (
+        <ThreadListV2OrchestratorInitRow
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          project={item.project}
+          showTrailingDivider={item.showTrailingDivider}
+          onEnsureOrchestrator={props.onEnsureProjectOrchestrator}
+        />
+      );
+    }
     if (item.type === "v2-pending") {
       const pendingScopeKey = scopedProjectKey(
         item.pendingTask.environmentId,
@@ -539,6 +570,9 @@ export function HomeScreen(props: HomeScreenProps) {
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
+        isOrchestrator={item.item.isOrchestrator}
+        indentedUnderOrchestrator={item.item.indentedUnderOrchestrator}
+        orchestratorMuted={item.item.orchestratorMuted}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute ?? ""}
         snoozeWakeLabelText={item.snoozeWakeLabelText}
@@ -590,6 +624,9 @@ export function HomeScreen(props: HomeScreenProps) {
         onPinThread={handlePinThread}
         onUnpinThread={handleUnpinThread}
         onSetThreadAutoSettle={handleSetThreadAutoSettle}
+        onAttachToOrchestrator={props.onAttachThreadToOrchestrator}
+        onDetachFromOrchestrator={props.onDetachThreadFromOrchestrator}
+        onSetOrchestratorMuted={props.onSetThreadOrchestratorMuted}
         onMoveThread={handleMoveThread}
         onSwipeableClose={handleSwipeableClose}
         onSwipeableWillOpen={handleSwipeableWillOpen}

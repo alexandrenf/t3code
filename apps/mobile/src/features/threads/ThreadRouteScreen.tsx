@@ -1,3 +1,7 @@
+import {
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
 import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -1059,6 +1063,17 @@ function ThreadRouteContent(
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
               onReturnToThread={props.onReturnToThread}
+              isOrchestrator={isOrchestratorThread(selectedThread)}
+              isManagedWorker={isManagedWorkerThread(selectedThread)}
+              onOpenProjectWorkers={
+                isOrchestratorThread(selectedThread)
+                  ? () =>
+                      navigation.navigate("ProjectWorkers", {
+                        environmentId: selectedThread.environmentId,
+                        threadId: selectedThread.id,
+                      })
+                  : undefined
+              }
             />
           )
         }
