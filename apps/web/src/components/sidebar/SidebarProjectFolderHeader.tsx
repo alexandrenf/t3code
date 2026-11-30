@@ -1,7 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ContextMenuSource } from "@t3tools/contracts";
-import { ChevronDownIcon, SquarePenIcon } from "lucide-react";
+import { ChevronDownIcon, LayersIcon, SquarePenIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
 
@@ -133,6 +133,46 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           <SquarePenIcon aria-hidden />
         </SharedTooltipTrigger>
       </span>
+    </li>
+  );
+});
+
+/**
+ * Pinned Orchestrator row shown at the top of a project folder when the project supports
+ * Project Orchestration and either has no orchestrator thread yet or its orchestrator lives in
+ * another section.
+ */
+export const SidebarProjectOrchestratorRow = memo(function SidebarProjectOrchestratorRow(props: {
+  group: SidebarProjectSnapshot;
+  navigationParent: string;
+  isActive: boolean;
+  disabled: boolean;
+  onOpen: (group: SidebarProjectSnapshot) => void;
+}) {
+  const gt = useGT();
+  const rowId = `orchestrator:${props.group.projectKey}`;
+  return (
+    <li data-testid="sidebar-project-orchestrator" className="list-none">
+      <button
+        type="button"
+        data-sidebar-row={rowId}
+        data-sidebar-parent={props.navigationParent}
+        aria-label={gt("Open Orchestrator for {project}", { project: props.group.displayName })}
+        aria-current={props.isActive ? "page" : undefined}
+        disabled={props.disabled}
+        onClick={() => props.onOpen(props.group)}
+        className={cn(
+          "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md pe-2.5 ps-9 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-50",
+          props.isActive
+            ? "bg-sidebar-row-active font-medium text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+            : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+        )}
+      >
+        <LayersIcon aria-hidden className="size-3.5 shrink-0 text-primary/80" />
+        <span className="min-w-0 flex-1 truncate font-medium">
+          <T>Orchestrator</T>
+        </span>
+      </button>
     </li>
   );
 });

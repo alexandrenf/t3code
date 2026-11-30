@@ -60,7 +60,7 @@ import {
   type ScopedProjectRef,
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   BugIcon,
@@ -72,6 +72,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  LayersIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -109,6 +110,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
+import { openProjectOrchestratorThread } from "../lib/openProjectOrchestrator";
 import {
   queueWorkspaceFocusFromPalette,
   restoreWorkspaceFocusFromPalette,
@@ -203,6 +205,7 @@ import {
 } from "../wslPaths";
 import {
   resolveCommandPaletteProject,
+  resolveOrchestratorProjectTarget,
   ADDON_ICON_CLASS,
   browseInputEndPaddingClass,
   buildBrowseGroups,
@@ -447,6 +450,7 @@ function OpenCommandPaletteDialog(props: {
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   // Keyed by palette session: the intent and restored search only seed this
@@ -527,7 +531,8 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
-  const activeThreadServerConfig = useServerConfigs().get(
+  const serverConfigs = useServerConfigs();
+  const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
   const canShareActiveThreadWithGuest = useAtomValue(
@@ -1867,6 +1872,32 @@ function OpenCommandPaletteDialog(props: {
     });
   }
   const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
+  const orchestratorProjectTarget = resolveOrchestratorProjectTarget({
+    projects,
+    contextualProjectRef,
+    supportsOrchestration: (environmentId) =>
+      serverConfigs.get(environmentId)?.environment.capabilities.projectOrchestration === true,
+  });
+  if (orchestratorProjectTarget !== null) {
+    actionItems.push({
+      kind: "action",
+      value: "action:open-project-orchestrator",
+      searchTerms: [
+        "orchestrator",
+        "project orchestrator",
+        "workers",
+        "coordinator",
+        orchestratorProjectTarget.title,
+      ],
+      title: gt("Open Project Orchestrator"),
+      description: orchestratorProjectTarget.title,
+      icon: <LayersIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "project.openOrchestrator",
+      run: async () => {
+        await openProjectOrchestratorThread(router, orchestratorProjectTarget);
+      },
+    });
+  }
   if (contextualProjectGroup) {
     actionItems.push({
       kind: "action",

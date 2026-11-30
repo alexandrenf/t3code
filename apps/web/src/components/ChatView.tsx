@@ -1,7 +1,10 @@
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
+import { isOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { ChildThreadQuestions } from "./chat/ChildThreadQuestions";
+import { OrchestratorWorkerBoard } from "./chat/OrchestratorWorkerBoard";
 import {
   draftRuntimeModeLimitsInstance,
   draftSupportedRuntimeModes,
@@ -1243,10 +1246,10 @@ export default function ChatView(props: ChatViewProps) {
   };
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
   const projectGroupingSettings = selectProjectGroupingSettings(settings);
-  const activeDraftLogicalProjectKey =
-    !isServerThread && activeProject
-      ? deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings)
-      : undefined;
+  const activeLogicalProjectKey = activeProject
+    ? deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings)
+    : undefined;
+  const activeDraftLogicalProjectKey = !isServerThread ? activeLogicalProjectKey : undefined;
   const handleOpenDraftProjectSettings = () => {
     if (!activeDraftLogicalProjectKey) return;
     void navigate({
@@ -1255,6 +1258,22 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const handleOpenDraftProjectSettingsStable = useStableCallback(handleOpenDraftProjectSettings);
+  const handleOpenProjectInstructions = () => {
+    if (!activeLogicalProjectKey) return;
+    void navigate({
+      to: "/projects/$projectKey",
+      params: { projectKey: activeLogicalProjectKey },
+      hash: "project-orchestrator",
+    });
+  };
+  const handleOpenProjectInstructionsStable = useStableCallback(handleOpenProjectInstructions);
+  const handleNavigateToThread = (targetRef: ScopedThreadRef) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(targetRef),
+    });
+  };
+  const handleNavigateToThreadStable = useStableCallback(handleNavigateToThread);
   const activeEnvironmentBootstrapComplete = useEnvironmentShellHasSnapshot(
     activeThread?.environmentId ?? null,
   );
@@ -3600,6 +3619,9 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+              activeThreadRole={activeThreadShell?.role}
+              activeThreadManagedByThreadId={activeThreadShell?.managedByThreadId}
+              activeThreadOrchestratorMuted={activeThreadShell?.orchestratorMuted}
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
@@ -3612,6 +3634,19 @@ export default function ChatView(props: ChatViewProps) {
             />
           </header>
         )}
+        {!embedded &&
+        isServerThread &&
+        activeThreadRef !== null &&
+        isOrchestratorThread(activeThreadShell) ? (
+          <OrchestratorWorkerBoard
+            orchestratorRef={activeThreadRef}
+            projectId={activeThread.projectId}
+            onNavigateToThread={handleNavigateToThreadStable}
+            {...(activeLogicalProjectKey
+              ? { onOpenProjectInstructions: handleOpenProjectInstructionsStable }
+              : {})}
+          />
+        ) : null}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
@@ -3827,6 +3862,7 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    <ChildThreadQuestions threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

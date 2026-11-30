@@ -8,8 +8,16 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { Trash2Icon, XIcon } from "lucide-react";
+import {
+  ExternalLinkIcon,
+  Trash2Icon,
+  UnlinkIcon,
+  Volume2Icon,
+  VolumeXIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -29,6 +37,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import {
+  buildThreadRouteParams,
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
@@ -91,10 +100,17 @@ export default function SideThreadPane(props: {
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(thread) ?? "subagent";
   const isSideChat = kind === "side-chat";
+  const isWorker = kind === "worker";
+  const isWorkerMuted = thread?.orchestratorMuted === true;
+  const navigate = useNavigate();
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
+  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
   const [deleting, setDeleting] = useState(false);
+  const [updatingWorker, setUpdatingWorker] = useState(false);
   // Closing an unused side chat deletes it, which would leave the link unreadable.
   const canAddToChat = shell !== null && shell.latestUserMessageAt !== null;
   const addToChat = () => {
@@ -142,12 +158,61 @@ export default function SideThreadPane(props: {
     }
   };
 
+  const toggleWorkerMuted = async () => {
+    if (!canOperate || !isWorker || updatingWorker) return;
+    setUpdatingWorker(true);
+    const nextMuted = !isWorkerMuted;
+    const result = await updateThreadMetadata({
+      environmentId: parentRef.environmentId,
+      input: { threadId, orchestratorMuted: nextMuted },
+    });
+    setUpdatingWorker(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: nextMuted
+          ? gt("Failed to mute orchestrator updates")
+          : gt("Failed to unmute orchestrator updates"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    }
+  };
+
+  const detachWorker = async () => {
+    if (!canOperate || !isWorker || updatingWorker) return;
+    setUpdatingWorker(true);
+    const result = await updateThreadMetadata({
+      environmentId: parentRef.environmentId,
+      input: { threadId, managedByThreadId: null },
+    });
+    setUpdatingWorker(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to detach from Orchestrator"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    }
+  };
+
+  const openWorkerInMain = () => {
+    props.onClose();
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+  };
+
   const title =
     thread === null
       ? isSideChat
         ? gt("Side chat")
-        : gt("Subagent")
-      : isSideChat
+        : isWorker
+          ? gt("Worker")
+          : gt("Subagent")
+      : isSideChat || isWorker
         ? thread.title
         : formatSubagentDisplayTitle(thread.title);
 
@@ -191,6 +256,68 @@ export default function SideThreadPane(props: {
             variant="ghost"
             size="icon-xs"
             aria-label={gt("Close side chat")}
+            onClick={props.onClose}
+          >
+            <XIcon />
+          </Button>
+        </div>
+      ) : isWorker ? (
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
+          <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{title}</h2>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={
+                  isWorkerMuted
+                    ? gt("Unmute orchestrator updates")
+                    : gt("Mute orchestrator updates")
+                }
+                disabled={!canOperate || updatingWorker}
+                onClick={() => void toggleWorkerMuted()}
+              />
+            }
+            label={
+              isWorkerMuted ? gt("Unmute orchestrator updates") : gt("Mute orchestrator updates")
+            }
+            side="bottom"
+          >
+            {isWorkerMuted ? <VolumeXIcon /> : <Volume2Icon />}
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={gt("Detach from Orchestrator")}
+                disabled={!canOperate || updatingWorker}
+                onClick={() => void detachWorker()}
+              />
+            }
+            label={gt("Detach from Orchestrator")}
+            side="bottom"
+          >
+            <UnlinkIcon />
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={gt("Open in main view")}
+                onClick={openWorkerInMain}
+              />
+            }
+            label={gt("Open in main view")}
+            side="bottom"
+          >
+            <ExternalLinkIcon />
+          </SharedTooltipTrigger>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={gt("Close worker pane")}
             onClick={props.onClose}
           >
             <XIcon />

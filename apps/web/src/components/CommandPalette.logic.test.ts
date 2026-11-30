@@ -7,6 +7,7 @@ import {
   newThreadNoProjectIndex,
   buildNestedSearchItems,
   resolveCommandPaletteProject,
+  resolveOrchestratorProjectTarget,
   buildThreadActionItems,
   buildLinkedThreadActionItems,
   filterPinnedBrowseEntries,
@@ -985,5 +986,46 @@ describe("newThreadNoProjectIndex", () => {
   it("keeps a pinned or current scratch project in its own place", () => {
     expect(newThreadNoProjectIndex([entry(false, true, true), entry()])).toBe(0);
     expect(newThreadNoProjectIndex([entry(true), entry(true, false, true), entry()])).toBe(1);
+  });
+});
+
+describe("resolveOrchestratorProjectTarget", () => {
+  const localEnv = EnvironmentId.make("local");
+  const legacyEnv = EnvironmentId.make("legacy");
+
+  it("prefers the contextual non-scratch project when capable and falls back to the first eligible project", () => {
+    const scratch = {
+      environmentId: localEnv,
+      id: ProjectId.make("scratch"),
+      isScratch: true as const,
+      orchestratorThreadId: null,
+    };
+    const legacy = {
+      environmentId: legacyEnv,
+      id: ProjectId.make("legacy-proj"),
+      orchestratorThreadId: null,
+    };
+    const capable = {
+      environmentId: localEnv,
+      id: ProjectId.make("app"),
+      orchestratorThreadId: null,
+    };
+    const supports = (envId: EnvironmentId) => envId === localEnv;
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [scratch, legacy, capable],
+        contextualProjectRef: { environmentId: legacyEnv, projectId: legacy.id },
+        supportsOrchestration: supports,
+      }),
+    ).toBe(capable);
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [scratch, legacy],
+        contextualProjectRef: null,
+        supportsOrchestration: supports,
+      }),
+    ).toBeNull();
   });
 });

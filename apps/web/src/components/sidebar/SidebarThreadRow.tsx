@@ -1,4 +1,8 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import {
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
@@ -50,6 +54,7 @@ import {
   ClockIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  LayersIcon,
   MessageCircleQuestionIcon,
   PinIcon,
   PinOffIcon,
@@ -58,6 +63,7 @@ import {
   TerminalIcon,
   Undo2Icon,
   UserRoundIcon,
+  VolumeXIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -615,6 +621,8 @@ type SidebarThreadRowProps = {
   snoozeSupported: boolean;
   pinningSupported: boolean;
   isPinned: boolean;
+  isOrchestrator?: boolean | undefined;
+  nestedUnderOrchestrator?: boolean | undefined;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
@@ -1246,6 +1254,47 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
+  const isOrchestrator = props.isOrchestrator ?? isOrchestratorThread(thread);
+  const isNestedWorker = props.nestedUnderOrchestrator === true;
+  const isOrchestratorMuted = isManagedWorkerThread(thread) && thread.orchestratorMuted === true;
+  const orchestratorIndicator = isOrchestrator ? (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={gt("Project Orchestrator")}
+          data-testid={`sidebar-orchestrator-indicator-${thread.id}`}
+          className="inline-flex shrink-0 items-center text-primary/80"
+        />
+      }
+      label={
+        <>
+          <T>Project Orchestrator</T>
+        </>
+      }
+    >
+      <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+    </SharedTooltipTrigger>
+  ) : null;
+  const mutedIndicator = isOrchestratorMuted ? (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={gt("Orchestrator updates muted")}
+          data-testid={`sidebar-muted-indicator-${thread.id}`}
+          className="inline-flex shrink-0 items-center text-muted-foreground/75"
+        />
+      }
+      label={
+        <>
+          <T>Orchestrator updates muted</T>
+        </>
+      }
+    >
+      <VolumeXIcon aria-hidden className="size-3 shrink-0" />
+    </SharedTooltipTrigger>
+  ) : null;
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
@@ -1368,7 +1417,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                inFolder && "ps-9",
+                inFolder &&
+                  (isNestedWorker
+                    ? "ps-12 before:absolute before:inset-y-1.5 before:left-9 before:w-px before:bg-sidebar-border/80"
+                    : "ps-9"),
+                !inFolder &&
+                  isNestedWorker &&
+                  "ps-6 before:absolute before:inset-y-1.5 before:left-3.5 before:w-px before:bg-sidebar-border/80",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -1396,7 +1451,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               </span>
             )}
             {draftIndicator}
+            {orchestratorIndicator}
             {title}
+            {mutedIndicator}
             {multiline ? titleLineIcons : null}
             {pinIndicator}
             {multiline ? null : terminalStatusIcon}
@@ -1559,6 +1616,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       className={cn(
         "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_78px]",
         metaLineEmpty && "[contain-intrinsic-size:auto_60px]",
+        isNestedWorker &&
+          "relative ps-3 before:absolute before:inset-y-1.5 before:left-1 before:w-px before:bg-sidebar-border/80",
         sortable?.isDragging && "relative z-20",
       )}
     >
@@ -1754,7 +1813,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             {props.sweepAction !== null ? dragDestination : null}
           </div>
           <div className="mt-1 flex min-w-0 items-center gap-1.5">
+            {orchestratorIndicator}
             {title}
+            {mutedIndicator}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>

@@ -157,7 +157,12 @@ import {
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import { environmentProjects } from "../state/projects";
+import {
+  getProjectOrchestratorThread,
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
+import { environmentProjects, projectEnvironment } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
@@ -195,6 +200,8 @@ import {
   isSidebarNestedLinkClick,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
+  orderProjectFolderThreads,
+  orderThreadsWithOrchestrators,
   planSidebarThreadDrop,
   reduceSidebarProjectScopeMenuState,
   resolveAdjacentThreadId,
@@ -282,6 +289,7 @@ import {
 } from "./sidebar/SidebarDraftBlock";
 import {
   SidebarProjectFolderHeader,
+  SidebarProjectOrchestratorRow,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
 import {
@@ -542,6 +550,9 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = workingShelfExpanded
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
+  const arrangedActive =
+    folderGroups === null ? orderThreadsWithOrchestrators(activeThreads) : null;
+  const displayActiveThreads = arrangedActive ? arrangedActive.threads : activeThreads;
   const projectFolders =
     folderGroups === null
       ? null
@@ -550,22 +561,47 @@ function useSidebarThreads(input: {
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
           );
+          const groupOrchestrator =
+            folder.group.memberProjects
+              .map((member) => getProjectOrchestratorThread(threads, member))
+              .find((candidate): candidate is EnvironmentThreadShell => candidate !== null) ?? null;
+          const arranged = orderProjectFolderThreads({
+            threads: folder.threads,
+            orchestratorThreadId: groupOrchestrator?.id ?? null,
+          });
+          const collapsedHiddenBase = arranged.threads.filter(
+            (thread) => threadShellKey(thread) !== routeRowThreadKey,
+          );
+          const collapsedHidden =
+            groupOrchestrator !== null &&
+            threadShellKey(groupOrchestrator) !== routeRowThreadKey &&
+            !collapsedHiddenBase.some(
+              (thread) => threadShellKey(thread) === threadShellKey(groupOrchestrator),
+            )
+              ? [groupOrchestrator, ...collapsedHiddenBase]
+              : collapsedHiddenBase;
           return {
             group: folder.group,
             collapsed,
+            orchestrator: groupOrchestrator,
+            hasOrchestratorInFolder: arranged.orchestrator !== null,
+            nestedWorkerKeys: arranged.nestedWorkerKeys,
             // A closed folder still shows the open thread, and hints at the rest.
             threads: collapsed
-              ? routeThreadOnly(folder.threads, routeRowThreadKey)
-              : folder.threads,
-            hiddenThreads: collapsed
-              ? folder.threads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
-              : EMPTY_THREADS,
+              ? routeThreadOnly(arranged.threads, routeRowThreadKey)
+              : arranged.threads,
+            hiddenThreads: collapsed ? collapsedHidden : EMPTY_THREADS,
           };
         });
+  const nestedWorkerKeys = new Set<string>(
+    projectFolders === null
+      ? (arrangedActive?.nestedWorkerKeys ?? [])
+      : projectFolders.flatMap((folder) => [...folder.nestedWorkerKeys]),
+  );
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
-      ? activeThreads
+      ? displayActiveThreads
       : projectFolders.flatMap((folder) => folder.threads)),
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
@@ -583,6 +619,8 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    activeThreads: displayActiveThreads,
+    nestedWorkerKeys,
     threads,
     workingShelfEnabled,
     searchableThreads: [
@@ -621,7 +659,7 @@ function useSidebarThreads(input: {
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
-    activeKeys: activeThreads.map(threadShellKey),
+    activeKeys: displayActiveThreads.map(threadShellKey),
     pinnedKeysById: new Map(
       threads.map((thread) => [threadShellKey(thread), thread.pinOrderKey ?? null] as const),
     ),
@@ -970,6 +1008,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const ensureProjectOrchestrator = useOrchestrationCommand(projectEnvironment.ensureOrchestrator, {
+    reportFailure: false,
+  });
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onError: (error) => {
       toastManager.add(
@@ -1239,7 +1280,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const openProjectSettings = useStableCallback(
-    (projectGroup: SidebarProjectSnapshot, projectRef?: ScopedProjectRef) => {
+    (projectGroup: SidebarProjectSnapshot, projectRef?: ScopedProjectRef, hash?: string) => {
       if (isMobile) {
         setOpenMobile(false);
       }
@@ -1253,6 +1294,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             projectRef,
           ),
         },
+        ...(hash ? { hash } : {}),
       });
     },
   );
@@ -1285,52 +1327,40 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const target = entry?.targetProject ?? group;
     void handleNewThread(scopeProjectRef(target.environmentId, target.id));
   });
-  const handleProjectFolderContextMenu = useStableCallback(
-    (
-      group: SidebarProjectSnapshot,
-      position: { x: number; y: number },
-      source: ContextMenuSource,
-    ) => {
-      const api = readLocalApi();
-      if (!api) return;
-      void (async () => {
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            [
-              { id: "new-thread", label: gt("New thread") },
-              { id: "copy-path", label: gt("Copy path") },
-              ...(canPinProject(group)
-                ? [
-                    group.pinned
-                      ? { id: "unpin", label: gt("Unpin project"), icon: "pin-off" }
-                      : { id: "pin", label: gt("Pin project"), icon: "pin" },
-                  ]
-                : []),
-              { id: "project-settings", label: gt("Project settings"), icon: "settings" },
-            ],
-            position,
-            source,
-          ),
-        );
-        if (clicked._tag === "Failure") return;
-        switch (clicked.value) {
-          case "new-thread":
-            startThreadInProjectFolder(group);
-            return;
-          case "copy-path":
-            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
-            return;
-          case "pin":
-          case "unpin":
-            setProjectGroupPinned(group, clicked.value === "pin");
-            return;
-          case "project-settings":
-            openProjectSettings(group);
-            return;
-        }
-      })();
-    },
-  );
+  const resolveGroupOrchestratorTarget = (group: SidebarProjectSnapshot) => {
+    const existingOrchestrator =
+      group.memberProjects
+        .map((member) => getProjectOrchestratorThread(listedThreads, member))
+        .find((candidate): candidate is EnvironmentThreadShell => candidate !== null) ?? null;
+    const [entry] = buildSidebarProjectPickerEntries({
+      groups: [group],
+      preferredProjectRef: resolveThreadActionProjectRef({
+        ...newThreadContext,
+        activeThread: newThreadContext.activeThread ?? undefined,
+      }),
+    });
+    const capableMember =
+      group.memberProjects.find(
+        (member) =>
+          serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
+          true,
+      ) ?? null;
+    const targetProject =
+      entry?.targetProject &&
+      serverConfigs.get(entry.targetProject.environmentId)?.environment.capabilities
+        .projectOrchestration === true
+        ? entry.targetProject
+        : (capableMember ?? entry?.targetProject ?? group);
+    const supportsOrchestration =
+      !group.isScratch &&
+      serverConfigs.get(targetProject.environmentId)?.environment.capabilities
+        .projectOrchestration === true;
+    return {
+      targetProject,
+      existingOrchestrator,
+      supportsOrchestration,
+    };
+  };
 
   const {
     workingShelfEnabled,
@@ -1338,6 +1368,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draggableThreadKeys,
     activeReorderableThreadKeys,
     activeThreads,
+    nestedWorkerKeys,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -1503,6 +1534,118 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       params: buildThreadRouteParams(threadRef),
     });
   };
+  const openProjectOrchestrator = useStableCallback((group: SidebarProjectSnapshot) => {
+    const { targetProject, existingOrchestrator, supportsOrchestration } =
+      resolveGroupOrchestratorTarget(group);
+    if (existingOrchestrator !== null) {
+      void navigateToThread(
+        scopeThreadRef(existingOrchestrator.environmentId, existingOrchestrator.id),
+      );
+      return;
+    }
+    if (!supportsOrchestration) return;
+    if (!readEnvironmentScope(targetProject.environmentId, AuthOrchestrationOperateScope)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Cannot open Orchestrator"),
+          description: gt("This connection cannot create threads in this environment."),
+        }),
+      );
+      return;
+    }
+    void (async () => {
+      const result = await ensureProjectOrchestrator({
+        environmentId: targetProject.environmentId,
+        input: { projectId: targetProject.id },
+      });
+      if (result._tag === "Success") {
+        void navigateToThread(scopeThreadRef(targetProject.environmentId, result.value.threadId));
+      } else if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not open Orchestrator"),
+            description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+          }),
+        );
+      }
+    })();
+  });
+  const handleProjectFolderContextMenu = useStableCallback(
+    (
+      group: SidebarProjectSnapshot,
+      position: { x: number; y: number },
+      source: ContextMenuSource,
+    ) => {
+      const api = readLocalApi();
+      if (!api) return;
+      const { targetProject, existingOrchestrator, supportsOrchestration } =
+        resolveGroupOrchestratorTarget(group);
+      const showOrchestratorActions =
+        !group.isScratch && (supportsOrchestration || existingOrchestrator !== null);
+      const canCreateOrchestrator = readEnvironmentScope(
+        targetProject.environmentId,
+        AuthOrchestrationOperateScope,
+      );
+      void (async () => {
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              { id: "new-thread", label: gt("New thread") },
+              ...(showOrchestratorActions
+                ? [
+                    {
+                      id: "open-orchestrator",
+                      label: gt("Open Orchestrator"),
+                      disabled: existingOrchestrator === null && !canCreateOrchestrator,
+                    },
+                    {
+                      id: "project-instructions",
+                      label: gt("Project instructions…"),
+                    },
+                  ]
+                : []),
+              { id: "copy-path", label: gt("Copy path") },
+              ...(canPinProject(group)
+                ? [
+                    group.pinned
+                      ? { id: "unpin", label: gt("Unpin project"), icon: "pin-off" }
+                      : { id: "pin", label: gt("Pin project"), icon: "pin" },
+                  ]
+                : []),
+              { id: "project-settings", label: gt("Project settings"), icon: "settings" },
+            ],
+            position,
+            source,
+          ),
+        );
+        if (clicked._tag === "Failure") return;
+        switch (clicked.value) {
+          case "new-thread":
+            startThreadInProjectFolder(group);
+            return;
+          case "open-orchestrator":
+            openProjectOrchestrator(group);
+            return;
+          case "project-instructions":
+            openProjectSettings(group, undefined, "project-orchestrator");
+            return;
+          case "copy-path":
+            copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
+            return;
+          case "pin":
+          case "unpin":
+            setProjectGroupPinned(group, clicked.value === "pin");
+            return;
+          case "project-settings":
+            openProjectSettings(group);
+            return;
+        }
+      })();
+    },
+  );
 
   const handleThreadFileDrop = async (threadRef: ScopedThreadRef, files: File[]) => {
     const dropId = queuePendingFileDrop({ threadRef, files });
@@ -2718,6 +2861,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
+        const threadProject =
+          projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
+        const existingProjectOrchestrator = getProjectOrchestratorThread(
+          listedThreads,
+          threadProject,
+        );
+        const supportsProjectOrchestration =
+          serverConfigs.get(thread.environmentId)?.environment.capabilities.projectOrchestration ===
+          true;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
@@ -2747,6 +2899,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              orchestrator: {
+                isOrchestrator: isOrchestratorThread(thread),
+                isManagedWorker: isManagedWorkerThread(thread),
+                isMuted: thread.orchestratorMuted === true,
+                canAttach:
+                  !threadProject?.isScratch &&
+                  (supportsProjectOrchestration || existingProjectOrchestrator !== null),
+              },
               canRename: !fromSearch,
               supports: {
                 settlement: configLoaded,
@@ -2833,6 +2993,82 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "unpin":
             attemptUnpin(threadRef);
             return;
+          case "attach-to-orchestrator": {
+            let orchestratorId = existingProjectOrchestrator?.id ?? null;
+            if (orchestratorId === null) {
+              const ensured = await ensureProjectOrchestrator({
+                environmentId: threadRef.environmentId,
+                input: { projectId: thread.projectId },
+              });
+              if (ensured._tag === "Failure") {
+                if (!isAtomCommandInterrupted(ensured)) {
+                  const error = squashAtomCommandFailure(ensured);
+                  toastManager.add(
+                    stackedThreadToast({
+                      type: "error",
+                      title: gt("Failed to attach to Orchestrator"),
+                      description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+                    }),
+                  );
+                }
+                return;
+              }
+              orchestratorId = ensured.value.threadId;
+            }
+            const result = await updateThreadMetadata({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId, managedByThreadId: orchestratorId },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt("Failed to attach to Orchestrator"),
+                  description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+                }),
+              );
+            }
+            return;
+          }
+          case "detach-from-orchestrator": {
+            const result = await updateThreadMetadata({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId, managedByThreadId: null },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt("Failed to detach from Orchestrator"),
+                  description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+                }),
+              );
+            }
+            return;
+          }
+          case "mute-orchestrator":
+          case "unmute-orchestrator": {
+            const muted = clicked.value === "mute-orchestrator";
+            const result = await updateThreadMetadata({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId, orchestratorMuted: muted },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: muted
+                    ? gt("Failed to mute orchestrator updates")
+                    : gt("Failed to unmute orchestrator updates"),
+                  description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+                }),
+              );
+            }
+            return;
+          }
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);
             if (result._tag === "Success") {
@@ -3547,6 +3783,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           snoozeSupported={serverConfigs.has(thread.environmentId)}
                           pinningSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}
+                          isOrchestrator={isOrchestratorThread(thread)}
+                          nestedUnderOrchestrator={nestedWorkerKeys.has(threadKey)}
                           dropVerb={
                             dragState?.activeKey === threadKey
                               ? resolveSidebarDropVerb(dragState.activeSection, dragTargetSection)
@@ -3632,6 +3870,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
                         for (const folder of projectFolders) {
+                          const folderRowId = sidebarFolderRowId(folder.group.projectKey);
+                          const { targetProject, existingOrchestrator, supportsOrchestration } =
+                            resolveGroupOrchestratorTarget(folder.group);
+                          const showPinnedOrchestratorRow =
+                            !folder.collapsed &&
+                            !folder.hasOrchestratorInFolder &&
+                            !folder.group.isScratch &&
+                            (supportsOrchestration || existingOrchestrator !== null);
                           items.push(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
@@ -3643,14 +3889,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );
-                          for (const thread of folder.threads) {
+                          if (showPinnedOrchestratorRow) {
                             items.push(
-                              renderThreadRow(
-                                thread,
-                                "active",
-                                sidebarFolderRowId(folder.group.projectKey),
-                              ),
+                              <SidebarProjectOrchestratorRow
+                                key={`project-orchestrator:${folder.group.projectKey}`}
+                                group={folder.group}
+                                navigationParent={folderRowId}
+                                isActive={
+                                  existingOrchestrator !== null &&
+                                  routeRowThreadKey === threadShellKey(existingOrchestrator)
+                                }
+                                disabled={
+                                  existingOrchestrator === null &&
+                                  !readEnvironmentScope(
+                                    targetProject.environmentId,
+                                    AuthOrchestrationOperateScope,
+                                  )
+                                }
+                                onOpen={openProjectOrchestrator}
+                              />,
                             );
+                          }
+                          for (const thread of folder.threads) {
+                            items.push(renderThreadRow(thread, "active", folderRowId));
                           }
                         }
                         continue;

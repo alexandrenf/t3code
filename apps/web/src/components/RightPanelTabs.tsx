@@ -28,6 +28,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
+import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
   closestCenter,
@@ -755,7 +756,8 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
     props.environmentId === null ? null : scopeThreadRef(props.environmentId, props.threadId),
   );
   const state = sideChatTabState(shell);
-  const Icon = shell !== null && shell.lineage.sideChat !== true ? Bot : MessagesSquare;
+  const kind = sideThreadKindOf(shell);
+  const Icon = kind === "side-chat" || kind === "worker" ? MessagesSquare : Bot;
   return (
     <>
       <Icon className="size-3 shrink-0" />
@@ -979,10 +981,11 @@ function RightPanelTab(
       ? scopeThreadRef(props.environmentId, surface.threadId)
       : null,
   );
+  const sideChatKind = sideThreadKindOf(sideChatShell);
   const title =
     sideChatShell === null
       ? props.title
-      : sideChatShell.lineage.sideChat === true
+      : sideChatKind === "side-chat" || sideChatKind === "worker"
         ? sideChatShell.title
         : formatSubagentDisplayTitle(sideChatShell.title);
   const sideChatState = sideChatTabState(sideChatShell);

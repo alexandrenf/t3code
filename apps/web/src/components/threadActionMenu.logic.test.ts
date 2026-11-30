@@ -88,4 +88,71 @@ describe("buildThreadActionMenuItems", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
+
+  it("offers Attach to Orchestrator for standalone threads and disables it when read-only", () => {
+    const writable = buildThreadActionMenuItems({
+      ...baseState,
+      orchestrator: {
+        isOrchestrator: false,
+        isManagedWorker: false,
+        isMuted: false,
+        canAttach: true,
+      },
+    });
+    expect(writable.find((item) => item.id === "attach-to-orchestrator")?.disabled).toBeUndefined();
+    expect(writable.map((item) => item.id)).not.toContain("detach-from-orchestrator");
+
+    const readOnly = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      orchestrator: {
+        isOrchestrator: false,
+        isManagedWorker: false,
+        isMuted: false,
+        canAttach: true,
+      },
+    });
+    expect(readOnly.find((item) => item.id === "attach-to-orchestrator")?.disabled).toBe(true);
+  });
+
+  it("offers Detach and Mute/Unmute for managed workers and omits all for orchestrators", () => {
+    const unmutedWorker = buildThreadActionMenuItems({
+      ...baseState,
+      orchestrator: {
+        isOrchestrator: false,
+        isManagedWorker: true,
+        isMuted: false,
+        canAttach: true,
+      },
+    });
+    expect(unmutedWorker.map((item) => item.id)).toContain("detach-from-orchestrator");
+    expect(unmutedWorker.map((item) => item.id)).toContain("mute-orchestrator");
+    expect(unmutedWorker.map((item) => item.id)).not.toContain("unmute-orchestrator");
+
+    const mutedWorker = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      orchestrator: {
+        isOrchestrator: false,
+        isManagedWorker: true,
+        isMuted: true,
+        canAttach: true,
+      },
+    });
+    expect(mutedWorker.find((item) => item.id === "detach-from-orchestrator")?.disabled).toBe(true);
+    expect(mutedWorker.find((item) => item.id === "unmute-orchestrator")?.disabled).toBe(true);
+
+    const orchestrator = buildThreadActionMenuItems({
+      ...baseState,
+      orchestrator: {
+        isOrchestrator: true,
+        isManagedWorker: false,
+        isMuted: false,
+        canAttach: true,
+      },
+    });
+    expect(orchestrator.map((item) => item.id)).not.toContain("attach-to-orchestrator");
+    expect(orchestrator.map((item) => item.id)).not.toContain("detach-from-orchestrator");
+    expect(orchestrator.map((item) => item.id)).not.toContain("mute-orchestrator");
+  });
 });

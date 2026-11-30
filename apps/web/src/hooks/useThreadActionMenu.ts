@@ -1,5 +1,10 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  getProjectOrchestratorThread,
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
@@ -30,6 +35,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { projectEnvironment } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -37,7 +43,9 @@ import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
+  readThreadShells,
   useProjects,
+  useServerConfigs,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
@@ -75,6 +83,7 @@ export function useThreadActionMenu(input: {
   const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
   const router = useRouter();
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const logicalProjectKeyByPhysicalKey = buildPhysicalToLogicalProjectKeyMap({
@@ -96,6 +105,12 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const ensureProjectOrchestrator = useOrchestrationCommand(projectEnvironment.ensureOrchestrator, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -132,6 +147,18 @@ export function useThreadActionMenu(input: {
       titleRegeneration: configLoaded,
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
+    const threadProject =
+      projects.find(
+        (candidate) =>
+          candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+      ) ?? null;
+    const existingProjectOrchestrator = getProjectOrchestratorThread(
+      readThreadShells(),
+      threadProject,
+    );
+    const supportsProjectOrchestration =
+      serverConfigs.get(thread.environmentId)?.environment.capabilities.projectOrchestration ===
+      true;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
@@ -152,6 +179,14 @@ export function useThreadActionMenu(input: {
       snoozePresets,
       canShareWithGuest,
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      orchestrator: {
+        isOrchestrator: isOrchestratorThread(thread),
+        isManagedWorker: isManagedWorkerThread(thread),
+        isMuted: thread.orchestratorMuted === true,
+        canAttach:
+          !threadProject?.isScratch &&
+          (supportsProjectOrchestration || existingProjectOrchestrator !== null),
+      },
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -244,6 +279,55 @@ export function useThreadActionMenu(input: {
         case "unpin": {
           await reportFailure(m(msg("Failed to unpin thread")), () =>
             confirmAndUnpinThread(threadRef),
+          );
+          return;
+        }
+        case "attach-to-orchestrator": {
+          let orchestratorId = existingProjectOrchestrator?.id ?? null;
+          if (orchestratorId === null) {
+            const ensured = await ensureProjectOrchestrator({
+              environmentId: threadRef.environmentId,
+              input: { projectId: thread.projectId },
+            });
+            if (ensured._tag === "Failure") {
+              if (!isAtomCommandInterrupted(ensured)) {
+                failureToast(
+                  m(msg("Failed to attach to Orchestrator")),
+                  squashAtomCommandFailure(ensured),
+                );
+              }
+              return;
+            }
+            orchestratorId = ensured.value.threadId;
+          }
+          await reportFailure(m(msg("Failed to attach to Orchestrator")), () =>
+            updateThreadMetadata({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId, managedByThreadId: orchestratorId },
+            }),
+          );
+          return;
+        }
+        case "detach-from-orchestrator":
+          await reportFailure(m(msg("Failed to detach from Orchestrator")), () =>
+            updateThreadMetadata({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId, managedByThreadId: null },
+            }),
+          );
+          return;
+        case "mute-orchestrator":
+        case "unmute-orchestrator": {
+          const muted = action === "mute-orchestrator";
+          await reportFailure(
+            muted
+              ? m(msg("Failed to mute orchestrator updates"))
+              : m(msg("Failed to unmute orchestrator updates")),
+            () =>
+              updateThreadMetadata({
+                environmentId: threadRef.environmentId,
+                input: { threadId: threadRef.threadId, orchestratorMuted: muted },
+              }),
           );
           return;
         }

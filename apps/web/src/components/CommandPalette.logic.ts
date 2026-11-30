@@ -943,6 +943,33 @@ export function resolveCommandPaletteProject<TProject>(
   return environmentId && projectId ? projects.get(`${environmentId}:${projectId}`) : undefined;
 }
 
+export function resolveOrchestratorProjectTarget<
+  TProject extends Pick<Project, "environmentId" | "id" | "isScratch" | "orchestratorThreadId">,
+>(input: {
+  readonly projects: ReadonlyArray<TProject>;
+  readonly contextualProjectRef: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  } | null;
+  readonly supportsOrchestration: (environmentId: EnvironmentId) => boolean;
+}): TProject | null {
+  const eligible = (project: TProject | undefined): project is TProject =>
+    project !== undefined &&
+    !project.isScratch &&
+    (project.orchestratorThreadId != null || input.supportsOrchestration(project.environmentId));
+
+  if (input.contextualProjectRef !== null) {
+    const contextual = input.projects.find(
+      (project) =>
+        project.environmentId === input.contextualProjectRef?.environmentId &&
+        project.id === input.contextualProjectRef?.projectId,
+    );
+    if (eligible(contextual)) return contextual;
+  }
+
+  return input.projects.find((project) => eligible(project)) ?? null;
+}
+
 /**
  * Where "No project" goes among the new-thread picker's real projects: at the
  * scratch project's own place when it is pinned or current, else after the
