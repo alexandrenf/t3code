@@ -498,11 +498,20 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
   completedAt: Schema.DateTimeUtc,
 });
 
+export const OrchestrationV2ThreadRole = Schema.Literals(["standard", "orchestrator", "worker"]);
+export type OrchestrationV2ThreadRole = typeof OrchestrationV2ThreadRole.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
+  /** Absent on older records; treat absent as "standard". */
+  role: Schema.optional(OrchestrationV2ThreadRole),
+  /** Orchestrator thread managing this worker; distinct from subagent lineage so workers stay listed. */
+  managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  /** Suppresses automatic OrchestratorThreadReactor wakeups for this worker. */
+  orchestratorMuted: Schema.optional(Schema.Boolean),
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -1510,6 +1519,19 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
+    Schema.Struct({
+      kind: Schema.Literal("project_worker"),
+      projectId: ProjectId,
+      workerThreadIds: Schema.Array(ThreadId),
+      eventKind: Schema.Literals([
+        "run_terminal",
+        "question_pending",
+        "approval_pending",
+        "worker_report",
+        "pull_request",
+        "user_intervention",
+      ]),
+    }),
     Schema.Struct({ kind: Schema.Literal("system") }),
   ],
   (kind) => Schema.Struct({ kind }),
@@ -2420,6 +2442,9 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,
+  role: Schema.optional(OrchestrationV2ThreadRole),
+  managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  orchestratorMuted: Schema.optional(Schema.Boolean),
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -3333,6 +3358,8 @@ export const OrchestrationV2Command = Schema.Union([
     projectId: ProjectId,
     title: TrimmedNonEmptyString,
     titleRenamed: Schema.optional(Schema.Boolean),
+    role: Schema.optional(OrchestrationV2ThreadRole),
+    managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -3503,6 +3530,10 @@ export const OrchestrationV2Command = Schema.Union([
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
     /** Link (object) or unlink (null) a pull request; absent leaves it unchanged. */
     linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
+    /** Attach to (ThreadId) or detach from (null) a Project Orchestrator; absent leaves unchanged. */
+    managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+    /** Suppresses automatic OrchestratorThreadReactor wakeups for this worker when true. */
+    orchestratorMuted: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),
@@ -4186,6 +4217,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),
+  role: Schema.optional(OrchestrationV2ThreadRole),
+  managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,

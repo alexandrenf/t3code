@@ -14,6 +14,7 @@ import {
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadRole,
   type ProviderDriverKind,
   type ProviderInteractionMode,
   ProjectId,
@@ -110,6 +111,8 @@ export interface ThreadLaunchInput {
   readonly generateTitle?: boolean;
   /** The caller chose `title`, so a first message keeps it. */
   readonly titleRenamed?: boolean;
+  readonly role?: OrchestrationV2ThreadRole;
+  readonly managedByThreadId?: ThreadId | null;
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
@@ -1573,6 +1576,10 @@ const make = Effect.gen(function* () {
                 projectId: input.projectId,
                 title: input.title,
                 ...(input.titleRenamed === true ? { titleRenamed: true } : {}),
+                ...(input.role === undefined ? {} : { role: input.role }),
+                ...(input.managedByThreadId === undefined
+                  ? {}
+                  : { managedByThreadId: input.managedByThreadId }),
                 modelSelection: input.modelSelection,
                 runtimeMode: input.runtimeMode,
                 interactionMode: input.interactionMode,

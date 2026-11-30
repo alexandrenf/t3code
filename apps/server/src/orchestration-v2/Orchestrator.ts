@@ -4132,6 +4132,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projectId: command.projectId,
       title: command.title,
       ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
+      ...(command.role === undefined ? {} : { role: command.role }),
+      ...(command.managedByThreadId === undefined
+        ? {}
+        : { managedByThreadId: command.managedByThreadId }),
+      ...(command.role === "orchestrator" ? { autoSettleDisabledAt: now } : {}),
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,
       runtimeMode: command.runtimeMode,

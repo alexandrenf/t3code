@@ -296,7 +296,11 @@ import {
   ProjectCreateNewResult,
   ProjectCreateFromThreadInput,
   ProjectCreateFromThreadResult,
+  ProjectDetails,
+  ProjectEnsureOrchestratorInput,
+  ProjectEnsureOrchestratorResult,
   ProjectEnsureScratchResult,
+  ProjectGetDetailsInput,
   ProjectListEntriesError,
   ProjectListEntriesInput,
   ProjectListEntriesResult,
@@ -498,6 +502,8 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsMutate: "projects.mutate",
+  projectsGetDetails: "projects.getDetails",
+  projectsEnsureOrchestrator: "projects.ensureOrchestrator",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
@@ -1703,6 +1709,18 @@ const WsProjectsCreateFromThreadRpc = Rpc.make(WS_METHODS.projectsCreateFromThre
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsGetDetailsRpc = Rpc.make(WS_METHODS.projectsGetDetails, {
+  payload: ProjectGetDetailsInput,
+  success: ProjectDetails,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectsEnsureOrchestratorRpc = Rpc.make(WS_METHODS.projectsEnsureOrchestrator, {
+  payload: ProjectEnsureOrchestratorInput,
+  success: ProjectEnsureOrchestratorResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   payload: LaunchEditorInput,
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
@@ -2658,6 +2676,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsEnsureScratchRpc,
   WsProjectsCreateNewRpc,
   WsProjectsCreateFromThreadRpc,
+  WsProjectsGetDetailsRpc,
+  WsProjectsEnsureOrchestratorRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,

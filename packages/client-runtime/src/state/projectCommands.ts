@@ -231,6 +231,18 @@ export function createProjectEnvironmentAtoms<R, E>(
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
+    details: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:projects:details",
+      tag: WS_METHODS.projectsGetDetails,
+      staleTimeMs: 10_000,
+      idleTtlMs: 5 * 60_000,
+    }),
+    ensureOrchestrator: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:ensure-orchestrator",
+      tag: WS_METHODS.projectsEnsureOrchestrator,
+      scheduler: projectScheduler,
+      concurrency: projectConcurrency,
+    }),
     writeFile: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:projects:write-file",
       tag: WS_METHODS.projectsWriteFile,

@@ -227,6 +227,9 @@ export const make = Effect.gen(function* () {
     projectIcon: row.projectIcon,
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
+    orchestratorThreadId: row.orchestratorThreadId,
+    instructions: row.instructions,
+    pinnedContext: row.pinnedContext,
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -651,6 +654,11 @@ export const make = Effect.gen(function* () {
           ? {}
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+        ...(input.orchestratorThreadId === undefined
+          ? {}
+          : { orchestratorThreadId: input.orchestratorThreadId }),
+        ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+        ...(input.pinnedContext === undefined ? {} : { pinnedContext: input.pinnedContext }),
         ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
         ...(input.archived === undefined ? {} : { archived: input.archived }),
       } as const;
@@ -774,7 +782,11 @@ export const make = Effect.gen(function* () {
     const projectThreads = [...snapshot.threads, ...snapshot.archivedThreads].sort(
       (a, b) => DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt),
     );
-    if (projectThreads.length > 0 && input.force !== true) {
+    const nonEmptyThreads = projectThreads.filter(
+      (thread) =>
+        !(thread.role === "orchestrator" && thread.itemCount === 0 && thread.latestRunId === null),
+    );
+    if (nonEmptyThreads.length > 0 && input.force !== true) {
       return yield* new ProjectNotEmptyError({ projectId });
     }
     // Delete children durably before the project so a failed cascade can be retried.

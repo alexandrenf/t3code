@@ -1,0 +1,128 @@
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  getOrchestratorWorkers,
+  getProjectOrchestratorThread,
+  isManagedWorkerThread,
+  isOrchestratorThread,
+  summarizeOrchestratorWorkers,
+} from "./projectOrchestrator.ts";
+import { sideThreadComposer, sideThreadKindOf } from "./sideThread.ts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
+
+const envId = EnvironmentId.make("env-local");
+const projectId = ProjectId.make("proj-1");
+const orchestratorId = ThreadId.make("thread-orch");
+
+function makeShell(
+  overrides: Partial<EnvironmentThreadShell> & { id: ThreadId },
+): EnvironmentThreadShell {
+  return {
+    environmentId: envId,
+    projectId,
+    title: "Thread",
+    providerInstanceId: "claudeAgent" as EnvironmentThreadShell["providerInstanceId"],
+    modelSelection: {
+      instanceId: "claudeAgent" as EnvironmentThreadShell["providerInstanceId"],
+      model: "claude-sonnet-5-5",
+    },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    lineage: { rootThreadId: overrides.id, parentThreadId: null, relationshipToParent: null },
+    forkedFrom: null,
+    linkOrigin: null,
+    delegatedFrom: null,
+    workflowRun: null,
+    activeProviderThreadId: null,
+    latestRun: null,
+    runtime: null,
+    latestUserMessageAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    pendingBackgroundTasks: [],
+    providerInstanceHistory: [],
+    goal: null,
+    itemCount: 0,
+    visibleItemCount: 0,
+    createdAt: "2026-11-30T00:00:00.000Z",
+    updatedAt: "2026-11-30T00:00:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    unsettledAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    pinnedAt: null,
+    pinOrderKey: null,
+    activeOrderKey: null,
+    pullRequests: [],
+    deletedAt: null,
+    source: { status: "idle" } as EnvironmentThreadShell["source"],
+    ...overrides,
+  };
+}
+
+describe("projectOrchestrator helpers", () => {
+  it("identifies orchestrator threads, managed workers, and worker side-thread kind", () => {
+    const orchestrator = makeShell({ id: orchestratorId, role: "orchestrator" });
+    const worker1 = makeShell({
+      id: ThreadId.make("worker-1"),
+      role: "worker",
+      managedByThreadId: orchestratorId,
+      latestRun: {
+        runId: RunId.make("run-1"),
+        status: "running",
+        requestedAt: null,
+        startedAt: null,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    });
+    const worker2 = makeShell({
+      id: ThreadId.make("worker-2"),
+      role: "worker",
+      managedByThreadId: orchestratorId,
+      hasPendingUserInput: true,
+    });
+    const worker3 = makeShell({
+      id: ThreadId.make("worker-3"),
+      role: "worker",
+      managedByThreadId: orchestratorId,
+      orchestratorMuted: true,
+    });
+    const standalone = makeShell({ id: ThreadId.make("standalone") });
+
+    const project = {
+      environmentId: envId,
+      id: projectId,
+      orchestratorThreadId: orchestratorId,
+    } as Pick<EnvironmentProject, "environmentId" | "id" | "orchestratorThreadId">;
+
+    const all = [orchestrator, worker1, worker2, worker3, standalone];
+    expect(isOrchestratorThread(orchestrator)).toBe(true);
+    expect(isOrchestratorThread(worker1)).toBe(false);
+    expect(isManagedWorkerThread(worker1)).toBe(true);
+    expect(isManagedWorkerThread(standalone)).toBe(false);
+    expect(getProjectOrchestratorThread(all, project)?.id).toBe(orchestratorId);
+
+    const workers = getOrchestratorWorkers(all, orchestrator);
+    expect(workers.map((w) => w.id)).toEqual([worker1.id, worker2.id, worker3.id]);
+    expect(summarizeOrchestratorWorkers(workers)).toEqual({
+      total: 3,
+      working: 1,
+      needsInput: 1,
+      needsApproval: 0,
+      failed: 0,
+      ready: 1,
+      muted: 1,
+    });
+
+    expect(sideThreadKindOf(worker1)).toBe("worker");
+    expect(sideThreadComposer("worker")).toBe("composer");
+    expect(sideThreadKindOf(standalone)).toBeNull();
+  });
+});

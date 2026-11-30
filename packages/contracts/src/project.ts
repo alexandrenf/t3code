@@ -3,6 +3,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 import {
   CommandId,
   ForwardCompatibleUnion,
@@ -48,6 +49,31 @@ export const ProjectScript = Schema.Struct({
 export type ProjectScript = typeof ProjectScript.Type;
 
 export const PROJECT_TRACKED_FOLDERS_MAX = 128;
+export const PROJECT_INSTRUCTIONS_MAX_LENGTH = 32_000;
+export const PROJECT_PINNED_CONTEXT_MAX = 32;
+const PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH = 8_000;
+
+export const ProjectInstructions = Schema.String.check(
+  Schema.isMaxLength(PROJECT_INSTRUCTIONS_MAX_LENGTH),
+);
+export type ProjectInstructions = typeof ProjectInstructions.Type;
+
+export const ProjectPinnedContextKind = Schema.Literals(["file", "note", "url"]);
+export type ProjectPinnedContextKind = typeof ProjectPinnedContextKind.Type;
+
+export const ProjectPinnedContextEntry = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  kind: ProjectPinnedContextKind,
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  value: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH)),
+  addedAt: IsoDateTime,
+});
+export type ProjectPinnedContextEntry = typeof ProjectPinnedContextEntry.Type;
+
+export const ProjectPinnedContext = Schema.Array(ProjectPinnedContextEntry).check(
+  Schema.isMaxLength(PROJECT_PINNED_CONTEXT_MAX),
+);
+export type ProjectPinnedContext = typeof ProjectPinnedContext.Type;
 
 /**
  * A folder the project works in besides its home folder. Paths are absolute and only mean
@@ -192,6 +218,9 @@ export const Project = Schema.Struct({
   scripts: Schema.Array(ProjectScript),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),
+  orchestratorThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  instructions: Schema.optional(Schema.NullOr(ProjectInstructions)),
+  pinnedContext: Schema.optional(ProjectPinnedContext),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
@@ -230,6 +259,9 @@ export const ProjectUpdatePayload = Schema.Struct({
       description: "Extra folders by absolute path. Replaces the whole list.",
     }),
   ),
+  orchestratorThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  instructions: Schema.optional(Schema.NullOr(ProjectInstructions)),
+  pinnedContext: Schema.optional(ProjectPinnedContext),
   pinned: Schema.optional(Schema.Boolean),
   archived: Schema.optional(
     Schema.Boolean.annotate({
@@ -590,6 +622,34 @@ export const ProjectCreateFromThreadResult = Schema.Struct({
   projectId: ProjectId,
 });
 export type ProjectCreateFromThreadResult = typeof ProjectCreateFromThreadResult.Type;
+
+export const ProjectGetDetailsInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectGetDetailsInput = typeof ProjectGetDetailsInput.Type;
+
+export const ProjectDetails = Schema.Struct({
+  projectId: ProjectId,
+  orchestratorThreadId: Schema.NullOr(ThreadId),
+  instructions: Schema.NullOr(ProjectInstructions),
+  pinnedContext: ProjectPinnedContext,
+});
+export type ProjectDetails = typeof ProjectDetails.Type;
+
+export const ProjectEnsureOrchestratorInput = Schema.Struct({
+  projectId: ProjectId,
+  modelSelection: Schema.optional(ModelSelection),
+  runtimeMode: Schema.optional(RuntimeMode),
+  freshSession: Schema.optional(Schema.Boolean),
+});
+export type ProjectEnsureOrchestratorInput = typeof ProjectEnsureOrchestratorInput.Type;
+
+export const ProjectEnsureOrchestratorResult = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  created: Schema.Boolean,
+});
+export type ProjectEnsureOrchestratorResult = typeof ProjectEnsureOrchestratorResult.Type;
 
 export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileError>()(
   "ProjectWriteFileError",

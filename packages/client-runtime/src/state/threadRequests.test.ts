@@ -20,6 +20,7 @@ import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixture
 import {
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
+  createChildThreadUserInputsAtom,
   type PendingThreadRequests,
   derivePendingThreadRequests,
   APPROVAL_TEXT_LIMIT,
@@ -698,6 +699,43 @@ it("loads only child approvals and retains their destination across environments
   );
   expect(registry.get(approvalsAtom(parent))).toEqual([]);
   expect(readDetails).not.toHaveBeenCalled();
+  unmount();
+  registry.dispose();
+});
+
+it("rolls up pending user input questions from managed worker threads", () => {
+  const local = EnvironmentId.make("env-local");
+  const parent = { environmentId: local, threadId: ThreadId.make("orch") };
+  const workerId = ThreadId.make("worker-1");
+  const children = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([
+    {
+      ...presentThreadShell(local, v2ThreadShell),
+      id: workerId,
+      title: "billing-fix",
+      hasPendingUserInput: true,
+    },
+  ]);
+  const userInputsAtom = createChildThreadUserInputsAtom({
+    childThreadInputsAtom: () => children,
+    pendingRequestsAtom: () =>
+      Atom.make<PendingThreadRequests | null>({
+        approvals: [],
+        userInputs: [
+          {
+            requestId: RuntimeRequestId.make("req-q1"),
+            createdAt: "2026-11-30T00:00:00Z",
+            questions: [],
+            dismissible: false,
+          },
+        ],
+      }),
+  });
+  const registry = AtomRegistry.make();
+  const unmount = registry.mount(userInputsAtom(parent));
+  const pending = registry.get(userInputsAtom(parent));
+  expect(pending).toHaveLength(1);
+  expect(pending[0]?.title).toBe("billing-fix");
+  expect(pending[0]?.userInput.requestId).toBe("req-q1");
   unmount();
   registry.dispose();
 });

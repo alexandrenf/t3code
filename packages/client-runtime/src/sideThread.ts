@@ -4,7 +4,7 @@ import type { OrchestrationV2AppThread, SideThreadOpenTarget } from "@t3tools/co
  * A thread that opens beside the one you are in. `linked` lives on a linked environment this client
  * has no connection to; the others are threads of a connected environment.
  */
-export type SideThreadKind = "side-chat" | "subagent" | "provider-subagent" | "linked";
+export type SideThreadKind = "side-chat" | "subagent" | "provider-subagent" | "worker" | "linked";
 
 /**
  * Which side thread `thread` is, or null for a thread that opens like any other. A row that does
@@ -13,7 +13,7 @@ export type SideThreadKind = "side-chat" | "subagent" | "provider-subagent" | "l
 export function sideThreadKindOf(
   thread:
     | (Pick<OrchestrationV2AppThread, "lineage"> &
-        Partial<Pick<OrchestrationV2AppThread, "creationSource">>)
+        Partial<Pick<OrchestrationV2AppThread, "creationSource" | "managedByThreadId">>)
     | null
     | undefined,
 ): Exclude<SideThreadKind, "linked"> | null {
@@ -21,8 +21,13 @@ export function sideThreadKindOf(
   if (thread.lineage.sideChat === true && thread.lineage.parentThreadId !== null) {
     return "side-chat";
   }
-  if (thread.lineage.relationshipToParent !== "subagent") return null;
-  return thread.creationSource === "provider" ? "provider-subagent" : "subagent";
+  if (thread.lineage.relationshipToParent === "subagent") {
+    return thread.creationSource === "provider" ? "provider-subagent" : "subagent";
+  }
+  if (thread.managedByThreadId !== undefined && thread.managedByThreadId !== null) {
+    return "worker";
+  }
+  return null;
 }
 
 export type SideThreadComposer =
@@ -42,6 +47,7 @@ export function sideThreadComposer(kind: SideThreadKind): SideThreadComposer {
       return "read-only";
     case "side-chat":
     case "subagent":
+    case "worker":
       return "composer";
   }
 }

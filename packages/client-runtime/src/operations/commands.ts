@@ -81,6 +81,9 @@ export interface UpdateProjectInput extends CommandMetadata {
   /** Added to, and removed by path from, the list as the server has it. */
   readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
   readonly untrackFolders?: ReadonlyArray<string>;
+  readonly orchestratorThreadId?: ThreadId | null;
+  readonly instructions?: import("@t3tools/contracts").ProjectInstructions | null;
+  readonly pinnedContext?: import("@t3tools/contracts").ProjectPinnedContext;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -156,6 +159,8 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly worktreePath?: string | null;
   readonly regenerateTitle?: boolean;
   readonly linkedPullRequest?: ThreadLinkedPullRequest | null;
+  readonly managedByThreadId?: ThreadId | null;
+  readonly orchestratorMuted?: boolean;
   readonly expectedEmpty?: boolean;
 }
 
@@ -429,6 +434,9 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly trackFolders?: ReadonlyArray<ProjectTrackedFolder>;
         readonly untrackFolders?: ReadonlyArray<string>;
+        readonly orchestratorThreadId?: ThreadId | null;
+        readonly instructions?: import("@t3tools/contracts").ProjectInstructions | null;
+        readonly pinnedContext?: import("@t3tools/contracts").ProjectPinnedContext;
       }
     | {
         readonly type: "project.delete";
@@ -482,6 +490,11 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
     ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
     ...(input.trackFolders === undefined ? {} : { trackFolders: input.trackFolders }),
     ...(input.untrackFolders === undefined ? {} : { untrackFolders: input.untrackFolders }),
+    ...(input.orchestratorThreadId === undefined
+      ? {}
+      : { orchestratorThreadId: input.orchestratorThreadId }),
+    ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+    ...(input.pinnedContext === undefined ? {} : { pinnedContext: input.pinnedContext }),
     ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
     ...(input.archived === undefined ? {} : { archived: input.archived }),
   });
@@ -724,7 +737,9 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.worktreePath !== undefined ||
       input.regenerateTitle !== undefined ||
       input.linkedPullRequest !== undefined ||
-      input.limitRecovery !== undefined
+      input.limitRecovery !== undefined ||
+      input.managedByThreadId !== undefined ||
+      input.orchestratorMuted !== undefined
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
@@ -739,6 +754,12 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
         ...(input.linkedPullRequest === undefined
           ? {}
           : { linkedPullRequest: input.linkedPullRequest }),
+        ...(input.managedByThreadId === undefined
+          ? {}
+          : { managedByThreadId: input.managedByThreadId }),
+        ...(input.orchestratorMuted === undefined
+          ? {}
+          : { orchestratorMuted: input.orchestratorMuted }),
       });
     }
     if (input.modelSelection !== undefined) {

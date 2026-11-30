@@ -932,6 +932,8 @@ export function notificationChildThreadId(
     case "subagent":
     case "delegated_task":
       return source.childThreadId;
+    case "project_worker":
+      return source.workerThreadIds[0];
     case "command":
     case "monitor":
     case "background_task":

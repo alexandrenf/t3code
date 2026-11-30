@@ -3,12 +3,17 @@ import {
   type EventId,
   MAX_SCRIPT_ID_LENGTH,
   type ModelSelection,
+  PROJECT_INSTRUCTIONS_MAX_LENGTH,
+  PROJECT_PINNED_CONTEXT_MAX,
   type ProjectIconOverride,
   ProjectId,
+  type ProjectInstructions,
+  type ProjectPinnedContext,
   type ProjectScript,
   type ProjectTrackedFolder,
   SCRIPT_RUN_COMMAND_PATTERN,
   type ThreadEnvMode,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
@@ -40,6 +45,9 @@ export interface ProjectMetaUpdateCommand {
   readonly projectIcon?: ProjectIconOverride | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly orchestratorThreadId?: ThreadId | null;
+  readonly instructions?: ProjectInstructions | null;
+  readonly pinnedContext?: ProjectPinnedContext;
   readonly pinned?: boolean;
   readonly archived?: boolean;
 }
@@ -199,6 +207,23 @@ export function planProjectCommand(input: {
         const conflict = requireWorkspaceAvailable(command.workspaceRoot);
         if (conflict !== undefined) return Result.fail(conflict);
       }
+      if (
+        command.instructions !== undefined &&
+        command.instructions !== null &&
+        command.instructions.length > PROJECT_INSTRUCTIONS_MAX_LENGTH
+      ) {
+        return invariant(
+          `Project instructions must be at most ${PROJECT_INSTRUCTIONS_MAX_LENGTH} characters.`,
+        );
+      }
+      if (
+        command.pinnedContext !== undefined &&
+        command.pinnedContext.length > PROJECT_PINNED_CONTEXT_MAX
+      ) {
+        return invariant(
+          `Project pinned context may contain at most ${PROJECT_PINNED_CONTEXT_MAX} entries.`,
+        );
+      }
       return Result.succeed({
         ...base,
         type: "project.meta-updated",
@@ -219,6 +244,11 @@ export function planProjectCommand(input: {
           ...(command.trackedFolders === undefined
             ? {}
             : { trackedFolders: command.trackedFolders }),
+          ...(command.orchestratorThreadId === undefined
+            ? {}
+            : { orchestratorThreadId: command.orchestratorThreadId }),
+          ...(command.instructions === undefined ? {} : { instructions: command.instructions }),
+          ...(command.pinnedContext === undefined ? {} : { pinnedContext: command.pinnedContext }),
           // Repeating a pin or archive keeps the original time.
           ...(command.pinned === undefined
             ? {}

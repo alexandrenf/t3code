@@ -9,6 +9,7 @@ import type {
   OrchestrationV2RunStatus,
   OrchestrationV2ProviderFailureClass,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadRole,
   OrchestrationV2ThreadShell,
   PlanId,
   ProjectId,
@@ -157,6 +158,9 @@ export interface EnvironmentThreadShell {
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
+  readonly role?: OrchestrationV2ThreadRole;
+  readonly managedByThreadId?: ThreadId | null;
+  readonly orchestratorMuted?: boolean;
   readonly providerInstanceId: ProviderInstanceId;
   readonly modelSelection: OrchestrationV2ThreadShell["modelSelection"];
   readonly runtimeMode: OrchestrationV2ThreadShell["runtimeMode"];
@@ -308,6 +312,13 @@ export function presentThreadShell(
       thread.lineage.relationshipToParent === "subagent"
         ? formatSubagentDisplayTitle(thread.title)
         : thread.title,
+    ...(thread.role === undefined ? {} : { role: thread.role }),
+    ...(thread.managedByThreadId === undefined
+      ? {}
+      : { managedByThreadId: thread.managedByThreadId }),
+    ...(thread.orchestratorMuted === undefined
+      ? {}
+      : { orchestratorMuted: thread.orchestratorMuted }),
     providerInstanceId: thread.providerInstanceId,
     modelSelection: thread.modelSelection,
     runtimeMode: thread.runtimeMode,

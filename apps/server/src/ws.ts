@@ -2273,6 +2273,10 @@ export const layerWsRpc = (
                           ...(input.generateTitle === undefined
                             ? {}
                             : { generateTitle: input.generateTitle }),
+                          ...(input.role === undefined ? {} : { role: input.role }),
+                          ...(input.managedByThreadId === undefined
+                            ? {}
+                            : { managedByThreadId: input.managedByThreadId }),
                           modelSelection: input.modelSelection,
                           runtimeMode: input.runtimeMode,
                           interactionMode: input.interactionMode,
@@ -3092,6 +3096,115 @@ export const layerWsRpc = (
             .pipe(
               Effect.mapError(
                 (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+              ),
+            ),
+        [WS_METHODS.projectsGetDetails]: (input) =>
+          projectService.getById(input.projectId).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () =>
+                  Effect.fail(
+                    new OrchestrationDispatchCommandError({
+                      message: `Project ${input.projectId} was not found.`,
+                    }),
+                  ),
+                onSome: (project) =>
+                  Effect.succeed({
+                    projectId: project.id,
+                    orchestratorThreadId: project.orchestratorThreadId ?? null,
+                    instructions: project.instructions ?? null,
+                    pinnedContext: project.pinnedContext ?? [],
+                  }),
+              }),
+            ),
+            Effect.mapError((cause) =>
+              cause._tag === "OrchestrationDispatchCommandError"
+                ? cause
+                : new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+            ),
+          ),
+        [WS_METHODS.projectsEnsureOrchestrator]: (input) =>
+          startup
+            .enqueueCommand(
+              Effect.gen(function* () {
+                const maybeProject = yield* projectService.getById(input.projectId);
+                if (Option.isNone(maybeProject)) {
+                  return yield* new OrchestrationDispatchCommandError({
+                    message: `Project ${input.projectId} was not found.`,
+                  });
+                }
+                const project = maybeProject.value;
+                const existingId = project.orchestratorThreadId ?? null;
+                if (existingId !== null && input.freshSession !== true) {
+                  const existingShell = yield* threadManagement
+                    .getThreadShell(existingId)
+                    .pipe(Effect.catchCause(() => Effect.succeed(null)));
+                  if (
+                    existingShell !== null &&
+                    existingShell.deletedAt === null &&
+                    existingShell.archivedAt === null
+                  ) {
+                    return { projectId: project.id, threadId: existingId, created: false };
+                  }
+                }
+
+                let modelSelection = input.modelSelection ?? project.defaultModelSelection;
+                if (modelSelection === null) {
+                  const providers = yield* providerRegistry.getProviders;
+                  const candidate =
+                    providers.find((p) => p.enabled && p.models.length > 0) ??
+                    providers.find((p) => p.models.length > 0);
+                  const firstModel = candidate?.models[0];
+                  if (candidate === undefined || firstModel === undefined) {
+                    return yield* new OrchestrationDispatchCommandError({
+                      message: "No enabled provider with an available model was found.",
+                    });
+                  }
+                  modelSelection = {
+                    instanceId: candidate.instanceId,
+                    model: firstModel.slug,
+                  };
+                }
+
+                const commandSuffix = yield* random.uuidV4();
+                const launched = yield* threadLaunch.launch({
+                  commandId: CommandId.make(
+                    `project-orchestrator:launch:${project.id}:${commandSuffix}`,
+                  ),
+                  projectId: project.id,
+                  title: `${project.title} Orchestrator`,
+                  titleRenamed: true,
+                  role: "orchestrator",
+                  modelSelection,
+                  runtimeMode: input.runtimeMode ?? "full-access",
+                  interactionMode: "default",
+                  workspaceStrategy: { type: "root" },
+                  createdBy: "user",
+                  creationSource: "web",
+                });
+
+                yield* projectService.update({
+                  commandId: CommandId.make(
+                    `project-orchestrator:bind:${project.id}:${commandSuffix}`,
+                  ),
+                  projectId: project.id,
+                  orchestratorThreadId: launched.threadId,
+                });
+
+                return { projectId: project.id, threadId: launched.threadId, created: true };
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "OrchestrationDispatchCommandError"
+                  ? cause
+                  : new OrchestrationDispatchCommandError({
+                      message:
+                        cause instanceof Error
+                          ? cause.message
+                          : "Failed to ensure project orchestrator.",
+                      cause,
+                    }),
               ),
             ),
         [WS_METHODS.projectCloneCancel]: (input) =>

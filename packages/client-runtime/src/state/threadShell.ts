@@ -187,9 +187,27 @@ function pendingSubagentRequestsByThread(
       }
       continue;
     }
-    if (child.lineage.relationshipToParent !== "subagent") continue;
-    const request = rolledUpRequest(child, subagentRequest(child));
-    if (request !== null) flag(parentId, request, new Set([child.id]));
+    if (child.lineage.relationshipToParent === "subagent") {
+      const request = rolledUpRequest(child, subagentRequest(child));
+      if (request !== null) flag(parentId, request, new Set([child.id]));
+      continue;
+    }
+    if (
+      child.managedByThreadId !== undefined &&
+      child.managedByThreadId !== null &&
+      child.orchestratorMuted !== true &&
+      child.pendingRuntimeRequest !== null
+    ) {
+      const workerRequest: RolledUpRequest | null =
+        child.pendingRuntimeRequest.kind === "user_input"
+          ? "user_input"
+          : child.pendingRuntimeRequest.kind === "auth_refresh"
+            ? null
+            : "approval";
+      if (workerRequest !== null && requests.get(child.managedByThreadId) !== "approval") {
+        requests.set(child.managedByThreadId, workerRequest);
+      }
+    }
   }
   for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
   return requests.size === 0 ? EMPTY_SUBAGENT_REQUESTS : requests;
@@ -537,6 +555,12 @@ export function createEnvironmentThreadShellAtoms(input: {
             addChild({ environmentId, threadId: parent }, environmentId, thread);
           } else if (thread.delegatedFrom !== undefined) {
             addChild(thread.delegatedFrom, environmentId, thread);
+          } else if (
+            thread.managedByThreadId !== undefined &&
+            thread.managedByThreadId !== null &&
+            thread.orchestratorMuted !== true
+          ) {
+            addChild({ environmentId, threadId: thread.managedByThreadId }, environmentId, thread);
           }
         }
       }
@@ -549,7 +573,12 @@ export function createEnvironmentThreadShellAtoms(input: {
           if (seen.has(childKey)) continue;
           seen.add(childKey);
           pending.push(childKey);
-          if (asksParent(thread)) {
+          const isManagedWorker =
+            thread.managedByThreadId !== undefined && thread.managedByThreadId !== null;
+          if (
+            asksParent(thread) ||
+            (isManagedWorker && thread.pendingRuntimeRequest?.kind === "user_input")
+          ) {
             next.push(
               scopedThread(environmentId, thread, get(pendingSubagentRequestsAtom(environmentId))),
             );
@@ -565,7 +594,8 @@ export function createEnvironmentThreadShellAtoms(input: {
             thread.environmentId === next[index]?.environmentId &&
             thread.id === next[index]?.id &&
             thread.title === next[index]?.title &&
-            thread.hasPendingApprovals === next[index]?.hasPendingApprovals,
+            thread.hasPendingApprovals === next[index]?.hasPendingApprovals &&
+            thread.hasPendingUserInput === next[index]?.hasPendingUserInput,
         )
       ) {
         return previous;

@@ -1955,6 +1955,13 @@ export function threadShellFromProjection(
     id: projection.thread.id,
     projectId: projection.thread.projectId,
     title: projection.thread.title,
+    ...(projection.thread.role === undefined ? {} : { role: projection.thread.role }),
+    ...(projection.thread.managedByThreadId === undefined
+      ? {}
+      : { managedByThreadId: projection.thread.managedByThreadId }),
+    ...(projection.thread.orchestratorMuted === undefined
+      ? {}
+      : { orchestratorMuted: projection.thread.orchestratorMuted }),
     providerInstanceId: projection.thread.providerInstanceId,
     modelSelection: projection.thread.modelSelection,
     runtimeMode: projection.thread.runtimeMode,
@@ -2276,6 +2283,13 @@ function shellFromState(input: {
     id: input.state.thread.id,
     projectId: input.state.thread.projectId,
     title: input.state.thread.title,
+    ...(input.state.thread.role === undefined ? {} : { role: input.state.thread.role }),
+    ...(input.state.thread.managedByThreadId === undefined
+      ? {}
+      : { managedByThreadId: input.state.thread.managedByThreadId }),
+    ...(input.state.thread.orchestratorMuted === undefined
+      ? {}
+      : { orchestratorMuted: input.state.thread.orchestratorMuted }),
     providerInstanceId: input.state.thread.providerInstanceId,
     modelSelection: input.state.thread.modelSelection,
     runtimeMode: input.state.thread.runtimeMode,
