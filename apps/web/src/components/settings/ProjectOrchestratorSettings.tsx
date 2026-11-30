@@ -269,7 +269,7 @@ export function ProjectOrchestratorSettings({
           )}
           <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-2.5">
             <div className="flex flex-col gap-2 sm:flex-row">
-              <div className="w-full sm:w-32">
+              <div className="w-full shrink-0 sm:w-36">
                 <Select
                   value={newKind}
                   disabled={!canEditGroup || isSavingPinned}

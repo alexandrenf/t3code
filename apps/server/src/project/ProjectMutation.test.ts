@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { CommandId, type Project, ProjectId } from "@t3tools/contracts";
+import { CommandId, type Project, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -74,5 +74,53 @@ describe("mutateProjectWithClone", () => {
 
       expect(discarded).toEqual([projectId]);
     }),
+  );
+
+  it.effect(
+    "forwards orchestratorThreadId, instructions, and pinnedContext on project.update",
+    () =>
+      Effect.gen(function* () {
+        const received: Array<unknown> = [];
+        const orchestratorThreadId = ThreadId.make("thread-orch-1");
+        const pinnedContext = [
+          {
+            id: "ctx-1",
+            kind: "note" as const,
+            label: "Release rules",
+            value: "Run check:changed before push.",
+            addedAt: "2026-11-30T00:00:00.000Z",
+          },
+        ];
+        yield* mutateProjectWithClone(
+          {
+            create: () => Effect.die("unused"),
+            update: (input) =>
+              Effect.sync(() => {
+                received.push(input);
+                return deletedProject;
+              }),
+            delete: () => Effect.die("unused"),
+          },
+          { discard: () => Effect.void },
+          {
+            type: "project.update",
+            commandId: CommandId.make("command-orch-update"),
+            projectId,
+            orchestratorThreadId,
+            instructions: "Delegate edits to worktree workers.",
+            pinnedContext,
+          },
+        );
+
+        expect(received).toEqual([
+          {
+            commandId: CommandId.make("command-orch-update"),
+            projectId,
+            orchestratorThreadId,
+            instructions: "Delegate edits to worktree workers.",
+            pinnedContext,
+          },
+        ]);
+      }),
   );
 });

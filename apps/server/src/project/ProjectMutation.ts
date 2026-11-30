@@ -52,6 +52,11 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
         ...(mutation.untrackFolders === undefined
           ? {}
           : { untrackFolders: mutation.untrackFolders }),
+        ...(mutation.orchestratorThreadId === undefined
+          ? {}
+          : { orchestratorThreadId: mutation.orchestratorThreadId }),
+        ...(mutation.instructions === undefined ? {} : { instructions: mutation.instructions }),
+        ...(mutation.pinnedContext === undefined ? {} : { pinnedContext: mutation.pinnedContext }),
         ...(mutation.pinned === undefined ? {} : { pinned: mutation.pinned }),
         ...(mutation.archived === undefined ? {} : { archived: mutation.archived }),
       });
