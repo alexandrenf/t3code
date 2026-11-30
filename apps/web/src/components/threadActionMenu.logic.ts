@@ -12,6 +12,10 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "pin"
   | "unpin"
+  | "attach-to-orchestrator"
+  | "detach-from-orchestrator"
+  | "mute-orchestrator"
+  | "unmute-orchestrator"
   | "settle"
   | "unsettle"
   | "auto-settle"
@@ -127,6 +131,13 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Project Orchestrator attachment and muting state for this thread. */
+  readonly orchestrator?: {
+    readonly isOrchestrator: boolean;
+    readonly isManagedWorker: boolean;
+    readonly isMuted: boolean;
+    readonly canAttach: boolean;
+  };
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -259,6 +270,36 @@ export function buildThreadActionMenuItems(
             disabled: state.isRunning,
           },
         ]
+      : []),
+    ...(state.orchestrator && !state.orchestrator.isOrchestrator
+      ? state.orchestrator.isManagedWorker
+        ? [
+            {
+              id: "detach-from-orchestrator" as const,
+              label: resolve(msg("Detach from Orchestrator")),
+              icon: "unlink",
+            },
+            state.orchestrator.isMuted
+              ? {
+                  id: "unmute-orchestrator" as const,
+                  label: resolve(msg("Unmute orchestrator updates")),
+                  icon: "volume-2",
+                }
+              : {
+                  id: "mute-orchestrator" as const,
+                  label: resolve(msg("Mute orchestrator updates")),
+                  icon: "volume-x",
+                },
+          ]
+        : state.orchestrator.canAttach
+          ? [
+              {
+                id: "attach-to-orchestrator" as const,
+                label: resolve(msg("Attach to Orchestrator")),
+                icon: "link",
+              },
+            ]
+          : []
       : []),
     ...(state.supports.autoSettleOptOut
       ? [

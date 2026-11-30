@@ -19,6 +19,7 @@ import {
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
+import { openContextualProjectOrchestrator } from "../lib/openProjectOrchestrator";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -162,6 +163,11 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
           return;
         }
         startNewLocal(event);
+      },
+      "project.openOrchestrator": (event) => {
+        claim(event);
+        if (event.repeat) return;
+        void openContextualProjectOrchestrator(router);
       },
       "preview.toggle": (event) => {
         claim(event);

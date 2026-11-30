@@ -1,5 +1,9 @@
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -1027,12 +1031,20 @@ export function resolveWindowTitleThreadStatus(
 
 /**
  * The dot on a closed boring-sidebar folder: the most urgent state among its
- * hidden threads. Waiting threads stay quiet, like their rows.
+ * hidden threads (orchestrator, unmuted workers, and standalone threads).
+ * Muted workers and waiting threads stay quiet, like their rows.
  */
 export function resolveSidebarFolderDot(
-  threads: ReadonlyArray<ThreadStatusInput & SidebarThreadStatusInput>,
+  threads: ReadonlyArray<
+    ThreadStatusInput &
+      SidebarThreadStatusInput &
+      Partial<Pick<SidebarThreadSummary, "managedByThreadId" | "orchestratorMuted">>
+  >,
 ): "attention" | "failed" | "unread" | "working" | null {
-  const statuses = new Set(threads.map(resolveSidebarRowStatus));
+  const activeThreads = threads.filter(
+    (thread) => !(isManagedWorkerThread(thread) && thread.orchestratorMuted === true),
+  );
+  const statuses = new Set(activeThreads.map(resolveSidebarRowStatus));
   if (
     statuses.has("input") ||
     statuses.has("approval") ||
@@ -1043,12 +1055,113 @@ export function resolveSidebarFolderDot(
   }
   if (statuses.has("failed")) return "failed";
   // Rows show Done only for ready threads, so the dot follows the same rule.
-  const hasUnread = threads.some(
+  const hasUnread = activeThreads.some(
     (thread) => resolveSidebarRowStatus(thread) === "ready" && hasUnseenCompletion(thread),
   );
   if (hasUnread) return "unread";
   if (statuses.has("working") || statuses.has("preparing")) return "working";
   return null;
+}
+
+/**
+ * Arranges threads inside a project folder so its orchestrator (if present) stays pinned at the
+ * top, followed immediately by its managed workers in their existing order, then standalone threads.
+ */
+export function orderProjectFolderThreads<
+  TThread extends Pick<SidebarThreadSummary, "environmentId" | "id" | "role" | "managedByThreadId">,
+>(input: {
+  readonly threads: readonly TThread[];
+  readonly orchestratorThreadId?: ThreadId | null | undefined;
+}): {
+  readonly threads: TThread[];
+  readonly orchestrator: TThread | null;
+  readonly nestedWorkerKeys: ReadonlySet<string>;
+} {
+  const orchestrator =
+    (input.orchestratorThreadId != null
+      ? input.threads.find((thread) => thread.id === input.orchestratorThreadId)
+      : undefined) ??
+    input.threads.find((thread) => isOrchestratorThread(thread)) ??
+    null;
+
+  if (orchestrator === null) {
+    return {
+      threads: [...input.threads],
+      orchestrator: null,
+      nestedWorkerKeys: new Set<string>(),
+    };
+  }
+
+  const workers: TThread[] = [];
+  const standalone: TThread[] = [];
+  const nestedWorkerKeys = new Set<string>();
+
+  for (const thread of input.threads) {
+    if (thread.environmentId === orchestrator.environmentId && thread.id === orchestrator.id) {
+      continue;
+    }
+    if (
+      thread.environmentId === orchestrator.environmentId &&
+      thread.managedByThreadId === orchestrator.id
+    ) {
+      workers.push(thread);
+      nestedWorkerKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+    } else {
+      standalone.push(thread);
+    }
+  }
+
+  return {
+    threads: [orchestrator, ...workers, ...standalone],
+    orchestrator,
+    nestedWorkerKeys,
+  };
+}
+
+/**
+ * In grouped/flat thread lists, nests managed workers directly beneath their orchestrator when
+ * both appear in the same list. Returns the input unchanged when no orchestrator is present.
+ */
+export function orderThreadsWithOrchestrators<
+  TThread extends Pick<SidebarThreadSummary, "environmentId" | "id" | "role" | "managedByThreadId">,
+>(
+  threads: readonly TThread[],
+): {
+  readonly threads: TThread[];
+  readonly nestedWorkerKeys: ReadonlySet<string>;
+} {
+  const orchestratorKeys = new Set<string>();
+  for (const thread of threads) {
+    if (isOrchestratorThread(thread)) {
+      orchestratorKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+    }
+  }
+  if (orchestratorKeys.size === 0) {
+    return { threads: [...threads], nestedWorkerKeys: new Set<string>() };
+  }
+
+  const workersByOrchestratorKey = new Map<string, TThread[]>();
+  const nestedWorkerKeys = new Set<string>();
+  for (const thread of threads) {
+    if (thread.managedByThreadId == null) continue;
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.managedByThreadId));
+    if (!orchestratorKeys.has(key)) continue;
+    const list = workersByOrchestratorKey.get(key);
+    if (list) list.push(thread);
+    else workersByOrchestratorKey.set(key, [thread]);
+    nestedWorkerKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+  }
+
+  const ordered: TThread[] = [];
+  for (const thread of threads) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (nestedWorkerKeys.has(key)) continue;
+    ordered.push(thread);
+    const workers = workersByOrchestratorKey.get(key);
+    if (workers) ordered.push(...workers);
+  }
+
+  return { threads: ordered, nestedWorkerKeys };
 }
 
 /**

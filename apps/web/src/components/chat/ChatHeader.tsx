@@ -1,18 +1,23 @@
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type OrchestrationV2ThreadRole,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, LayersIcon, UnlinkIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -23,6 +28,7 @@ import {
 } from "react";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
@@ -51,6 +57,9 @@ interface ChatHeaderProps {
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
+  activeThreadRole?: OrchestrationV2ThreadRole | undefined;
+  activeThreadManagedByThreadId?: ThreadId | null | undefined;
+  activeThreadOrchestratorMuted?: boolean | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
@@ -76,6 +85,9 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
+  activeThreadRole,
+  activeThreadManagedByThreadId,
+  activeThreadOrchestratorMuted,
   isServerThread,
   activeProject,
   parentThreadLink,
@@ -250,6 +262,54 @@ export const ChatHeader = memo(function ChatHeader({
       setRenaming(null);
     }
   };
+  const isOrchestrator =
+    isServerThread &&
+    isOrchestratorThread(activeThreadRole === undefined ? null : { role: activeThreadRole });
+  const isManagedWorker =
+    isServerThread &&
+    isManagedWorkerThread({ managedByThreadId: activeThreadManagedByThreadId ?? null });
+  const isOrchestratorMuted = activeThreadOrchestratorMuted === true;
+  const [updatingOrchestratorState, setUpdatingOrchestratorState] = useState(false);
+
+  const toggleWorkerMuted = async () => {
+    if (!canOperateThread || updatingOrchestratorState) return;
+    setUpdatingOrchestratorState(true);
+    const nextMuted = !isOrchestratorMuted;
+    const result = await updateThreadMetadata({
+      environmentId: activeThreadEnvironmentId,
+      input: { threadId: activeThreadId, orchestratorMuted: nextMuted },
+    });
+    setUpdatingOrchestratorState(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: nextMuted
+          ? gt("Failed to mute orchestrator updates")
+          : gt("Failed to unmute orchestrator updates"),
+        description: error instanceof Error ? error.message : gt("An error occurred."),
+      });
+    }
+  };
+
+  const detachWorker = async () => {
+    if (!canOperateThread || updatingOrchestratorState) return;
+    setUpdatingOrchestratorState(true);
+    const result = await updateThreadMetadata({
+      environmentId: activeThreadEnvironmentId,
+      input: { threadId: activeThreadId, managedByThreadId: null },
+    });
+    setUpdatingOrchestratorState(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to detach from Orchestrator"),
+        description: error instanceof Error ? error.message : gt("An error occurred."),
+      });
+    }
+  };
+
   return (
     <div
       ref={breadcrumbContainerRef}
@@ -390,6 +450,86 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
+          {renamingTitle === null && isOrchestrator ? (
+            <Badge variant="secondary" size="sm" data-testid="chat-header-orchestrator-badge">
+              <LayersIcon aria-hidden />
+              <T>Orchestrator</T>
+            </Badge>
+          ) : null}
+          {renamingTitle === null && isManagedWorker && activeThreadManagedByThreadId ? (
+            <div
+              data-testid="chat-header-managed-worker-pill"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-sm border border-border/70 bg-muted/40 ps-1.5 pe-0.5"
+            >
+              <SharedTooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    onClick={() => onOpenThread(activeThreadManagedByThreadId)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  />
+                }
+                label={
+                  <>
+                    <T>Open Project Orchestrator</T>
+                  </>
+                }
+              >
+                <LayersIcon aria-hidden className="size-3 shrink-0" />
+                <span>
+                  <T>Managed by Orchestrator</T>
+                </span>
+              </SharedTooltipTrigger>
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost-muted"
+                    size="icon-xs"
+                    disabled={!canOperateThread || updatingOrchestratorState}
+                    aria-label={
+                      isOrchestratorMuted
+                        ? gt("Unmute orchestrator updates")
+                        : gt("Mute orchestrator updates")
+                    }
+                    onClick={() => void toggleWorkerMuted()}
+                  />
+                }
+                label={
+                  isOrchestratorMuted ? (
+                    <>
+                      <T>Unmute orchestrator updates</T>
+                    </>
+                  ) : (
+                    <>
+                      <T>Mute orchestrator updates</T>
+                    </>
+                  )
+                }
+              >
+                {isOrchestratorMuted ? <VolumeXIcon aria-hidden /> : <Volume2Icon aria-hidden />}
+              </SharedTooltipTrigger>
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost-muted"
+                    size="icon-xs"
+                    disabled={!canOperateThread || updatingOrchestratorState}
+                    aria-label={gt("Detach from Orchestrator")}
+                    onClick={() => void detachWorker()}
+                  />
+                }
+                label={
+                  <>
+                    <T>Detach from Orchestrator</T>
+                  </>
+                }
+              >
+                <UnlinkIcon aria-hidden />
+              </SharedTooltipTrigger>
+            </div>
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}

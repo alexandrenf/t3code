@@ -15,6 +15,8 @@ import {
   getFallbackThreadIdAfterDelete,
   hasUnseenCompletion,
   orderItemsByPreferredIds,
+  orderProjectFolderThreads,
+  orderThreadsWithOrchestrators,
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
   resolveSidebarRowStatus,
@@ -1854,5 +1856,127 @@ describe("filterSidebarProjectScopeItems", () => {
 
     expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
     expect(filter("project")).toEqual(["p1"]);
+  });
+});
+
+describe("project orchestrator sidebar ordering and folder dot", () => {
+  it("pins the project orchestrator at the top and nests its managed workers underneath", () => {
+    const orchestrator = makeThreadFixture({
+      id: ThreadId.make("orch-1"),
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+    });
+    const standaloneA = makeThreadFixture({
+      id: ThreadId.make("standalone-a"),
+      environmentId: localEnvironmentId,
+    });
+    const worker1 = makeThreadFixture({
+      id: ThreadId.make("worker-1"),
+      environmentId: localEnvironmentId,
+      role: "worker",
+      managedByThreadId: orchestrator.id,
+    });
+    const standaloneB = makeThreadFixture({
+      id: ThreadId.make("standalone-b"),
+      environmentId: localEnvironmentId,
+    });
+    const worker2 = makeThreadFixture({
+      id: ThreadId.make("worker-2"),
+      environmentId: localEnvironmentId,
+      role: "worker",
+      managedByThreadId: orchestrator.id,
+      orchestratorMuted: true,
+    });
+
+    const arranged = orderProjectFolderThreads({
+      threads: [standaloneA, worker1, orchestrator, standaloneB, worker2],
+      orchestratorThreadId: orchestrator.id,
+    });
+
+    expect(arranged.orchestrator?.id).toBe(orchestrator.id);
+    expect(arranged.threads.map((thread) => thread.id)).toEqual([
+      orchestrator.id,
+      worker1.id,
+      worker2.id,
+      standaloneA.id,
+      standaloneB.id,
+    ]);
+    expect([...arranged.nestedWorkerKeys]).toEqual([
+      scopedThreadKey(scopeThreadRef(localEnvironmentId, worker1.id)),
+      scopedThreadKey(scopeThreadRef(localEnvironmentId, worker2.id)),
+    ]);
+  });
+
+  it("nests managed workers beneath their orchestrator in flat lists and leaves lists without orchestrators untouched", () => {
+    const orchestrator = makeThreadFixture({
+      id: ThreadId.make("orch-flat"),
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+    });
+    const standalone = makeThreadFixture({
+      id: ThreadId.make("standalone-flat"),
+      environmentId: localEnvironmentId,
+    });
+    const worker = makeThreadFixture({
+      id: ThreadId.make("worker-flat"),
+      environmentId: localEnvironmentId,
+      managedByThreadId: orchestrator.id,
+    });
+
+    const arranged = orderThreadsWithOrchestrators([standalone, orchestrator, worker]);
+    expect(arranged.threads.map((t) => t.id)).toEqual([standalone.id, orchestrator.id, worker.id]);
+    expect(
+      arranged.nestedWorkerKeys.has(scopedThreadKey(scopeThreadRef(localEnvironmentId, worker.id))),
+    ).toBe(true);
+
+    const untouched = orderThreadsWithOrchestrators([standalone, worker]);
+    expect(untouched.threads.map((t) => t.id)).toEqual([standalone.id, worker.id]);
+    expect(untouched.nestedWorkerKeys.size).toBe(0);
+  });
+
+  it("includes orchestrator and unmuted workers in resolveSidebarFolderDot while ignoring muted workers", () => {
+    const orchestratorId = ThreadId.make("orch-dot");
+    const orchestrator = makeThreadFixture({
+      id: orchestratorId,
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+    });
+    const mutedBlockedWorker = makeThreadFixture({
+      id: ThreadId.make("worker-muted"),
+      environmentId: localEnvironmentId,
+      managedByThreadId: orchestratorId,
+      orchestratorMuted: true,
+      hasPendingApprovals: true,
+    });
+    const unmutedWorkingWorker = makeThreadFixture({
+      id: ThreadId.make("worker-unmuted"),
+      environmentId: localEnvironmentId,
+      managedByThreadId: orchestratorId,
+      orchestratorMuted: false,
+      runtime: {
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        status: "running",
+        activeRunId: RunId.make("run-1"),
+        lastError: null,
+        lastErrorClass: null,
+        lastErrorCode: null,
+        updatedAt: "2026-08-07T15:00:00Z",
+      },
+    });
+    const orchestratorNeedsInput = makeThreadFixture({
+      id: orchestratorId,
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+      hasPendingUserInput: true,
+    });
+
+    expect(resolveSidebarFolderDot([orchestrator, mutedBlockedWorker])).toBeNull();
+    expect(resolveSidebarFolderDot([orchestrator, mutedBlockedWorker, unmutedWorkingWorker])).toBe(
+      "working",
+    );
+    expect(resolveSidebarFolderDot([orchestratorNeedsInput, unmutedWorkingWorker])).toBe(
+      "attention",
+    );
   });
 });
