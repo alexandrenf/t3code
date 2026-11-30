@@ -40,6 +40,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RunStatus,
+  OrchestrationV2ThreadRole,
   OrchestrationV2TurnItemStatus,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
@@ -368,6 +369,8 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
+  managedByCurrentThread: Schema.optional(Schema.Boolean),
+  includeMuted: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -425,6 +428,9 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  role: Schema.optional(OrchestrationV2ThreadRole),
+  managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  orchestratorMuted: Schema.optional(Schema.Boolean),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   itemCount: NonNegativeInt,
@@ -484,6 +490,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   worktreePath: Schema.NullOr(Schema.String),
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
+  role: Schema.optional(OrchestrationV2ThreadRole),
+  managedByThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  orchestratorMuted: Schema.optional(Schema.Boolean),
   /** The linked environment's thread that delegated this one; absent otherwise. */
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   runCount: NonNegativeInt,
@@ -983,6 +992,32 @@ export const OrchestratorMcpDeleteScheduledTaskResult = Schema.Struct({
 });
 export type OrchestratorMcpDeleteScheduledTaskResult =
   typeof OrchestratorMcpDeleteScheduledTaskResult.Type;
+
+export const OrchestratorMcpThreadManageAction = Schema.Literals([
+  "attach",
+  "detach",
+  "mute",
+  "unmute",
+]);
+export type OrchestratorMcpThreadManageAction = typeof OrchestratorMcpThreadManageAction.Type;
+
+export const OrchestratorMcpThreadManageInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  action: OrchestratorMcpThreadManageAction,
+  threadId: ThreadId,
+  orchestratorThreadId: Schema.optional(ThreadId),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpThreadManageInput = typeof OrchestratorMcpThreadManageInput.Type;
+
+export const OrchestratorMcpThreadManageResult = Schema.Struct({
+  threadId: ThreadId,
+  action: OrchestratorMcpThreadManageAction,
+  managedByThreadId: Schema.NullOr(ThreadId),
+  orchestratorMuted: Schema.Boolean,
+  sequence: NonNegativeInt,
+});
+export type OrchestratorMcpThreadManageResult = typeof OrchestratorMcpThreadManageResult.Type;
 
 export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFailure>()(
   "OrchestratorMcpFailure",

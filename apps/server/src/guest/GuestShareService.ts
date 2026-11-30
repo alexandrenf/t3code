@@ -46,7 +46,10 @@ import {
 import * as ServerConfig from "../config.ts";
 import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
-import { GUEST_FAILURE } from "../orchestration-v2/GuestShareDecider.ts";
+import {
+  GUEST_FAILURE,
+  isGuestShareDisallowedThread,
+} from "../orchestration-v2/GuestShareDecider.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoalescer.ts";
 import { buildBoundedThreadStreamSnapshot } from "../orchestration-v2/ThreadStream.ts";
@@ -337,6 +340,7 @@ const make = Effect.gen(function* () {
       share.id !== claims.value.shareId ||
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
+      isGuestShareDisallowedThread(thread) ||
       DateTime.toEpochMillis(now) >= Date.parse(share.expiresAt) ||
       (kind === "session" && share.guestName === null) ||
       (yield* connectHostname) !== share.host
@@ -353,6 +357,12 @@ const make = Effect.gen(function* () {
     const host = yield* connectHostname;
     if (host === null) {
       return yield* new GuestShareCreateError({ reason: "connect_unavailable" });
+    }
+    const { thread: candidate } = yield* orchestrator
+      .getThreadRecords(input.threadId, [])
+      .pipe(Effect.mapError(() => new GuestShareCreateError({ reason: "thread_unavailable" })));
+    if (isGuestShareDisallowedThread(candidate)) {
+      return yield* new GuestShareCreateError({ reason: "thread_unavailable" });
     }
     const shareId = GuestShareId.make(base64UrlEncode(yield* random.randomBytes(SHARE_ID_BYTES)));
     const now = yield* DateTime.now;
@@ -547,7 +557,8 @@ const make = Effect.gen(function* () {
     if (
       snapshot.projection.thread.guestShare?.id !== share.id ||
       snapshot.projection.thread.archivedAt !== null ||
-      snapshot.projection.thread.deletedAt !== null
+      snapshot.projection.thread.deletedAt !== null ||
+      isGuestShareDisallowedThread(snapshot.projection.thread)
     ) {
       return yield* inactive;
     }
@@ -562,7 +573,10 @@ const make = Effect.gen(function* () {
     const endsShare = (event: OrchestrationV2DomainEvent) => {
       if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
       const updated = threadOf(event);
-      return updated !== null && updated.guestShare?.id !== share.id;
+      return (
+        updated !== null &&
+        (updated.guestShare?.id !== share.id || isGuestShareDisallowedThread(updated))
+      );
     };
     const live = orchestrator
       .streamStoredEventsFrom({ threadId: thread.id, afterSequence: snapshot.snapshotSequence })

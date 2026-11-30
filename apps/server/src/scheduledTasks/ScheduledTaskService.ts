@@ -1083,6 +1083,14 @@ export const layer = Layer.effect(
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
+        // Never reset an orchestrator's persistent session even if a stored task asks for fresh_session.
+        const preserveOrchestratorSession =
+          active.threadId !== null &&
+          threadMode === "fresh_session" &&
+          (yield* threadManagement.getThreadShell(ThreadId.make(active.threadId)).pipe(
+            Effect.map((shell) => shell?.role === "orchestrator"),
+            Effect.orElseSucceed(() => false),
+          ));
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
@@ -1101,7 +1109,9 @@ export const layer = Layer.effect(
               text: prompt,
               attachments: [],
               mode: "queue",
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+              ...(threadMode === "fresh_session" && !preserveOrchestratorSession
+                ? { freshContext: true }
+                : {}),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
             })
@@ -1462,6 +1472,7 @@ export const layer = Layer.effect(
         if (thread.projectId !== projectId) {
           return yield* taskError("That thread belongs to a different project.", { taskId });
         }
+        return thread;
       },
     );
 
@@ -1505,8 +1516,24 @@ export const layer = Layer.effect(
         keptThreadId === existingTask.threadId;
       const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;
       // An unchanged destination is not rechecked, so a task on an archived thread stays editable.
-      if (threadId !== null && threadId !== existingTask?.threadId) {
-        yield* requireDestinationThread(threadId, input.projectId, id);
+      let destinationThread =
+        threadId !== null && threadId !== existingTask?.threadId
+          ? yield* requireDestinationThread(threadId, input.projectId, id)
+          : null;
+      if (threadId !== null && threadMode === "fresh_session") {
+        destinationThread ??= yield* threadManagement
+          .getThreadShell(threadId)
+          .pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not read the destination thread.", { taskId: id, cause }),
+            ),
+          );
+        if (destinationThread?.role === "orchestrator") {
+          return yield* taskError(
+            "Fresh sessions are not allowed on a Project Orchestrator thread. Use continue mode to keep its persistent session.",
+            { taskId: id },
+          );
+        }
       }
       // Refused on save rather than at run time; a disabled task can still be saved, so one
       // stored above the ceiling can be turned off before its mode is lowered. A task bound to a

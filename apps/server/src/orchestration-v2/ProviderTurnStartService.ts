@@ -509,6 +509,36 @@ export const layer: Layer.Layer<
       };
     };
 
+    const withProjectAppContext = (
+      session: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      projectAppContext: NonNullable<ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]>,
+    ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
+      if (projectAppContext.length === 0) return session;
+      const mergeAppContext = (
+        existing: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
+      ) =>
+        existing === undefined || existing.length === 0
+          ? projectAppContext
+          : [...projectAppContext, ...existing];
+      return {
+        ...session,
+        startTurn: (input) =>
+          session.startTurn({
+            ...input,
+            appContext: mergeAppContext(input.appContext),
+          }),
+        ...(session.resumeTurn === undefined
+          ? {}
+          : {
+              resumeTurn: (input) =>
+                session.resumeTurn!({
+                  ...input,
+                  appContext: mergeAppContext(input.appContext),
+                }),
+            }),
+      };
+    };
+
     const settleRunBeforeStart = Effect.fn("orchestrationV2.providerTurnStart.settleBeforeStart")(
       function* (input: {
         readonly run: OrchestrationV2Run;
@@ -2424,9 +2454,20 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const projectRecord = yield* projects
+        .getById(projection.thread.projectId, { includeDeleted: true })
+        .pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+      const projectAppContext = RuntimePolicy.buildProjectAppContext({
+        thread: projection.thread,
+        project: projectRecord,
+      });
+      const deliverySession = withProjectAppContext(
+        carriesPendingContext ? makeDeliverySession(session, startWithHandoffs) : session,
+        projectAppContext,
+      );
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

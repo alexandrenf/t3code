@@ -1033,6 +1033,7 @@ const HANDOFF_TOOLS: ReadonlySet<string> = new Set([
   "t3_thread_launch",
   "t3_thread_send",
   "t3_thread_send_attachments",
+  "t3_report_to_orchestrator",
   "schedule_task",
   "run_scheduled_task_now",
 ]);
@@ -1059,7 +1060,13 @@ const hasAction = (
 const isInputTargetHandoff = (tool: string, args: unknown) =>
   hasAction(INPUT_TARGET_ACTIONS, tool, args);
 
-const resultThreadKeys = ["childThreadId", "targetThreadId", "boundThreadId", "threadId"] as const;
+const resultThreadKeys = [
+  "childThreadId",
+  "targetThreadId",
+  "orchestratorThreadId",
+  "boundThreadId",
+  "threadId",
+] as const;
 
 /** Thread ids a handoff tool result names: the thread that received the work. */
 const resultThreadIds = (content: unknown): ReadonlyArray<string> => {
