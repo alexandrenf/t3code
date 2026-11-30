@@ -1,6 +1,9 @@
 import {
+  AuthOrchestrationOperateScope,
   PROJECT_INSTRUCTIONS_MAX_LENGTH,
+  PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH,
   PROJECT_PINNED_CONTEXT_MAX,
+  PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH,
   type ProjectPinnedContextEntry,
   type ProjectPinnedContextKind,
 } from "@t3tools/contracts";
@@ -15,12 +18,15 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { useProjectGroupUpdate } from "../../hooks/useProjectGroupUpdate";
+import { checkProjectAccess, reportProjectFailure } from "../../hooks/useProjectGroupUpdate";
 import { randomUUID } from "../../lib/utils";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useServerConfigs } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -53,59 +59,91 @@ function PinnedContextKindIcon({ kind }: { readonly kind: ProjectPinnedContextKi
 
 export function ProjectOrchestratorSettings({
   members,
-  canEditGroup,
 }: {
   readonly members: ReadonlyArray<SidebarProjectGroupMember>;
-  readonly canEditGroup: boolean;
+}) {
+  const gt = useGT();
+  const serverConfigs = useServerConfigs();
+
+  const orchestrationMembers = members.filter((member) => {
+    if (member.isScratch) return false;
+    const config = serverConfigs.get(member.environmentId);
+    return (
+      config === undefined ||
+      config.environment.capabilities.projectOrchestration === true ||
+      member.orchestratorThreadId != null
+    );
+  });
+
+  if (orchestrationMembers.length === 0) return null;
+
+  const showCheckoutHeader = orchestrationMembers.length > 1;
+  return (
+    <SettingsSection id="project-orchestrator" title={gt("Project Orchestrator & Instructions")}>
+      {orchestrationMembers.map((member) => (
+        <CheckoutOrchestratorSettings
+          key={member.physicalProjectKey}
+          member={member}
+          showCheckoutHeader={showCheckoutHeader}
+        />
+      ))}
+    </SettingsSection>
+  );
+}
+
+function CheckoutOrchestratorSettings({
+  member,
+  showCheckoutHeader,
+}: {
+  readonly member: SidebarProjectGroupMember;
+  readonly showCheckoutHeader: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const environmentId = member.environmentId;
+  const { environments } = useEnvironments();
   const serverConfigs = useServerConfigs();
-  const { updateProjectGroup } = useProjectGroupUpdate();
-
-  const nonScratchMembers = members.filter((member) => !member.isScratch);
-  const capableMembers = nonScratchMembers.filter(
-    (member) =>
-      serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
-      true,
-  );
-  const capableMember =
-    capableMembers[0] ??
-    nonScratchMembers.find((member) => member.orchestratorThreadId != null) ??
-    nonScratchMembers[0] ??
-    null;
-
-  const primaryConfig = capableMember ? serverConfigs.get(capableMember.environmentId) : undefined;
-  const shouldRender =
-    capableMember !== null &&
-    (primaryConfig === undefined ||
-      primaryConfig.environment.capabilities.projectOrchestration === true ||
-      capableMember.orchestratorThreadId != null);
+  const environment = environments.find((entry) => entry.environmentId === environmentId);
+  const isConnected = environment?.connection.phase === "connected";
+  const hasOperateScope = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const supportsOrchestration =
+    serverConfigs.get(environmentId)?.environment.capabilities.projectOrchestration === true;
 
   const detailsQuery = useEnvironmentQuery(
-    shouldRender
+    isConnected
       ? projectEnvironment.details({
-          environmentId: capableMember.environmentId,
-          input: { projectId: capableMember.id },
+          environmentId,
+          input: { projectId: member.id },
         })
       : null,
   );
+  const updateProject = useOrchestrationCommand(projectEnvironment.update, {
+    reportFailure: false,
+  });
 
   const detailsLoaded =
     detailsQuery.data !== null && !detailsQuery.isPending && detailsQuery.error === null;
-  const canEdit = canEditGroup && detailsLoaded && capableMembers.length > 0;
+  const canEdit = hasOperateScope && isConnected && supportsOrchestration && detailsLoaded;
   const serverInstructions = detailsQuery.data?.instructions ?? "";
   const pinnedContext = detailsQuery.data?.pinnedContext ?? [];
 
   const [instructionsDraft, setInstructionsDraft] = useState<{
     readonly serverValue: string;
+    readonly serverUpdatedAt: number;
     readonly value: string;
+    readonly savedValue?: string | undefined;
   } | null>(null);
-  if (instructionsDraft !== null && instructionsDraft.serverValue !== serverInstructions) {
+  if (
+    instructionsDraft !== null &&
+    (instructionsDraft.serverValue !== serverInstructions ||
+      (instructionsDraft.savedValue !== undefined &&
+        instructionsDraft.serverUpdatedAt !== detailsQuery.dataUpdatedAt))
+  ) {
     setInstructionsDraft(null);
   }
   const instructionsValue = instructionsDraft?.value ?? serverInstructions;
-  const isInstructionsDirty = instructionsValue !== serverInstructions;
+  const baselineInstructions = instructionsDraft?.savedValue ?? serverInstructions;
+  const isInstructionsDirty = instructionsValue !== baselineInstructions;
   const isInstructionsOverLimit = instructionsValue.length > PROJECT_INSTRUCTIONS_MAX_LENGTH;
 
   const [isSavingInstructions, setIsSavingInstructions] = useState(false);
@@ -114,77 +152,107 @@ export function ProjectOrchestratorSettings({
   const [newLabel, setNewLabel] = useState("");
   const [newValue, setNewValue] = useState("");
 
-  if (!shouldRender) return null;
-
   const handleSaveInstructions = async () => {
     if (!canEdit || isSavingInstructions || !isInstructionsDirty || isInstructionsOverLimit) {
       return;
     }
+    const failureTitle = gt("Failed to save project instructions");
+    if (checkProjectAccess([member], failureTitle)) return;
     setIsSavingInstructions(true);
     const normalized = instructionsValue.trim().length === 0 ? null : instructionsValue;
-    const result = await updateProjectGroup(
-      capableMembers,
-      { instructions: normalized },
-      gt("Failed to save project instructions"),
-    );
+    const savedValue = normalized ?? "";
+    const result = await updateProject({
+      environmentId,
+      input: { projectId: member.id, instructions: normalized },
+    });
     setIsSavingInstructions(false);
-    if (result._tag === "Success") {
-      setInstructionsDraft(null);
+    if (result._tag === "Failure") {
+      reportProjectFailure(failureTitle, result);
       detailsQuery.refresh();
-      toastManager.add({
-        type: "success",
-        title: gt("Project instructions saved"),
+      return;
+    }
+    // Hold the saved value until the refresh settles so the textarea never flashes stale text.
+    if (savedValue === serverInstructions) {
+      setInstructionsDraft(null);
+    } else {
+      setInstructionsDraft({
+        serverValue: serverInstructions,
+        serverUpdatedAt: detailsQuery.dataUpdatedAt,
+        value: savedValue,
+        savedValue,
       });
     }
+    detailsQuery.refresh();
+    toastManager.add({
+      type: "success",
+      title: gt("Project instructions saved"),
+    });
   };
 
+  const trimmedLabel = newLabel.trim();
+  const trimmedValue = newValue.trim();
   const canAddPinned =
     canEdit &&
     !isSavingPinned &&
     pinnedContext.length < PROJECT_PINNED_CONTEXT_MAX &&
-    newLabel.trim().length > 0 &&
-    newValue.trim().length > 0;
+    trimmedLabel.length > 0 &&
+    trimmedLabel.length <= PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH &&
+    trimmedValue.length > 0 &&
+    trimmedValue.length <= PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH;
 
   const handleAddPinnedContext = async () => {
     if (!canAddPinned) return;
+    const failureTitle = gt("Failed to add pinned context");
+    if (checkProjectAccess([member], failureTitle)) return;
     const entry: ProjectPinnedContextEntry = {
       id: randomUUID(),
       kind: newKind,
-      label: newLabel.trim(),
-      value: newValue.trim(),
+      label: trimmedLabel,
+      value: trimmedValue,
       addedAt: new Date().toISOString(),
     };
     setIsSavingPinned(true);
-    const result = await updateProjectGroup(
-      capableMembers,
-      { pinnedContext: [...pinnedContext, entry] },
-      gt("Failed to add pinned context"),
-    );
+    const result = await updateProject({
+      environmentId,
+      input: { projectId: member.id, pinnedContext: [...pinnedContext, entry] },
+    });
     setIsSavingPinned(false);
-    if (result._tag === "Success") {
-      setNewLabel("");
-      setNewValue("");
+    if (result._tag === "Failure") {
+      reportProjectFailure(failureTitle, result);
       detailsQuery.refresh();
+      return;
     }
+    setNewLabel("");
+    setNewValue("");
+    detailsQuery.refresh();
   };
 
   const handleRemovePinnedContext = async (entryId: string) => {
     if (!canEdit || isSavingPinned) return;
+    const failureTitle = gt("Failed to remove pinned context");
+    if (checkProjectAccess([member], failureTitle)) return;
     setIsSavingPinned(true);
-    const result = await updateProjectGroup(
-      capableMembers,
-      { pinnedContext: pinnedContext.filter((entry) => entry.id !== entryId) },
-      gt("Failed to remove pinned context"),
-    );
+    const result = await updateProject({
+      environmentId,
+      input: {
+        projectId: member.id,
+        pinnedContext: pinnedContext.filter((entry) => entry.id !== entryId),
+      },
+    });
     setIsSavingPinned(false);
-    if (result._tag === "Success") {
-      detailsQuery.refresh();
+    if (result._tag === "Failure") {
+      reportProjectFailure(failureTitle, result);
     }
+    detailsQuery.refresh();
   };
 
-  return (
-    <SettingsSection id="project-orchestrator" title={gt("Project Orchestrator & Instructions")}>
-      {detailsQuery.error !== null ? (
+  const content = (
+    <>
+      {!isConnected ? (
+        <p className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
+          <T>Connect this environment to view or edit its instructions and pinned context.</T>
+        </p>
+      ) : detailsQuery.error !== null ? (
         <div className="px-3 py-3 sm:px-4">
           <Alert variant="error">
             <CircleAlertIcon aria-hidden />
@@ -224,6 +292,7 @@ export function ProjectOrchestratorSettings({
             onChange={(event) =>
               setInstructionsDraft({
                 serverValue: serverInstructions,
+                serverUpdatedAt: detailsQuery.dataUpdatedAt,
                 value: event.target.value,
               })
             }
@@ -329,7 +398,7 @@ export function ProjectOrchestratorSettings({
                 aria-label={gt("Pinned context label")}
                 placeholder={gt("Label (e.g. Architecture doc)")}
                 disabled={!canEdit || isSavingPinned}
-                maxLength={160}
+                maxLength={PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH}
                 value={newLabel}
                 onChange={(event) => setNewLabel(event.target.value)}
               />
@@ -343,6 +412,7 @@ export function ProjectOrchestratorSettings({
                   aria-label={gt("Pinned context value")}
                   placeholder={gt("Note content…")}
                   disabled={!canEdit || isSavingPinned}
+                  maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
                   value={newValue}
                   onChange={(event) => setNewValue(event.target.value)}
                 />
@@ -357,6 +427,7 @@ export function ProjectOrchestratorSettings({
                       : gt("https://example.com/spec")
                   }
                   disabled={!canEdit || isSavingPinned}
+                  maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
                   value={newValue}
                   onChange={(event) => setNewValue(event.target.value)}
                 />
@@ -375,6 +446,30 @@ export function ProjectOrchestratorSettings({
           </div>
         </div>
       </SettingsRow>
-    </SettingsSection>
+    </>
+  );
+
+  if (!showCheckoutHeader) return content;
+
+  return (
+    <div
+      data-testid={`project-orchestrator-checkout-${member.physicalProjectKey}`}
+      className="*:not-first:border-t *:not-first:border-border/50 [&>[data-slot=settings-row]]:rounded-none"
+    >
+      <SettingsRow
+        title={
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate">{member.environmentLabel ?? gt("Environment")}</span>
+            {!isConnected ? (
+              <Badge size="sm" variant="outline">
+                <T>Offline</T>
+              </Badge>
+            ) : null}
+          </span>
+        }
+        description={member.workspaceRoot}
+      />
+      {content}
+    </div>
   );
 }

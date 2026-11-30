@@ -689,10 +689,16 @@ export interface ProjectionStoreV2Shape {
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
-  /** Active, non-deleted, non-archived worker threads managed by an orchestrator thread. */
+  /** Non-deleted worker threads managed by an orchestrator thread (active-only by default). */
   readonly listManagedWorkers: (
     orchestratorThreadId: ThreadId,
+    options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, ProjectionStoreV2Error>;
+  /** Active, non-deleted, non-archived, unmuted managed worker threads across all orchestrators. */
+  readonly listActiveManagedWorkers: () => Effect.Effect<
+    ReadonlyArray<OrchestrationV2AppThread>,
+    ProjectionStoreV2Error
+  >;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
     options?: { readonly includeArchived?: boolean },
@@ -9142,12 +9148,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const listManagedWorkers: ProjectionStoreV2Shape["listManagedWorkers"] = Effect.fn(
       "ProjectionStore.listManagedWorkers",
     )(
-      function* (orchestratorThreadId) {
+      function* (orchestratorThreadId, options) {
         const rows = yield* sql<PayloadRow>`
           SELECT payload_json
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL
-            AND archived_at IS NULL
+            ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
             AND json_valid(payload_json)
             AND json_extract(payload_json, '$.managedByThreadId') = ${orchestratorThreadId}
           ORDER BY updated_at DESC, thread_id ASC
@@ -9162,6 +9168,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               : new ProjectionStoreReadError({ threadId: orchestratorThreadId, cause }),
           ),
         ),
+    );
+
+    const listActiveManagedWorkers: ProjectionStoreV2Shape["listActiveManagedWorkers"] = Effect.fn(
+      "ProjectionStore.listActiveManagedWorkers",
+    )(
+      function* () {
+        const rows = yield* sql<PayloadRow>`
+          SELECT payload_json
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND archived_at IS NULL
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.managedByThreadId') IS NOT NULL
+            AND COALESCE(json_extract(payload_json, '$.role'), 'standard') != 'orchestrator'
+            AND COALESCE(json_extract(payload_json, '$.orchestratorMuted'), 0) != 1
+          ORDER BY updated_at ASC, thread_id ASC
+        `;
+        return yield* Effect.forEach(rows, (row) => decodeThreadPayload(row.payload_json));
+      },
+      Effect.mapError((cause) =>
+        isProjectionStoreReadError(cause) ? cause : new ProjectionStoreSetupError({ cause }),
+      ),
     );
 
     const getThreadsWithPullRequests: ProjectionStoreV2Shape["getThreadsWithPullRequests"] =
@@ -10050,6 +10078,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       findThread: readOnReader(findThread),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       listManagedWorkers: readOnReader(listManagedWorkers),
+      listActiveManagedWorkers: readOnReader(listActiveManagedWorkers),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
       getThreadLinkMetadata: readOnReader(getThreadLinkMetadata),

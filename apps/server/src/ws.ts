@@ -1466,7 +1466,7 @@ export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrato
     readonly projectService: Pick<ProjectService.ProjectService["Service"], "getById" | "update">;
     readonly threadManagement: Pick<
       ThreadManagementService.ThreadManagementService["Service"],
-      "getThreadShell" | "dispatch" | "interruptThread"
+      "getThreadShell" | "getShellSnapshot" | "dispatch" | "stopDelegatedTasks"
     >;
     readonly orchestrationEngine: Pick<
       Orchestrator.OrchestratorV2["Service"],
@@ -1501,7 +1501,146 @@ export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrato
           existingShell.archivedAt === null &&
           existingShell.projectId === project.id &&
           existingShell.role === "orchestrator";
+
+        const reconcileProjectOrchestrator = Effect.fn("ws.reconcileProjectOrchestrator")(
+          function* (targetId: ThreadId, commandSuffix?: string) {
+            const snapshot = yield* deps.threadManagement.getShellSnapshot({
+              projectId: project.id,
+            });
+            const workersToRebind = new Map<ThreadId, true>();
+            for (const thread of [...snapshot.threads, ...snapshot.archivedThreads]) {
+              if (
+                thread.deletedAt === null &&
+                thread.projectId === project.id &&
+                thread.role !== "orchestrator" &&
+                thread.managedByThreadId != null &&
+                thread.managedByThreadId !== targetId
+              ) {
+                workersToRebind.set(thread.id, true);
+              }
+            }
+            if (existingId !== null && existingId !== targetId) {
+              const previousWorkers = yield* deps.orchestrationEngine.listManagedWorkers(
+                existingId,
+                { includeArchived: true },
+              );
+              for (const worker of previousWorkers) {
+                if (worker.projectId === project.id && worker.deletedAt === null) {
+                  workersToRebind.set(worker.id, true);
+                }
+              }
+            }
+            const supersededOrchestrators = snapshot.threads
+              .filter(
+                (thread) =>
+                  thread.id !== targetId &&
+                  thread.projectId === project.id &&
+                  thread.role === "orchestrator" &&
+                  thread.deletedAt === null &&
+                  thread.archivedAt === null,
+              )
+              .map((thread) => thread.id);
+
+            if (workersToRebind.size === 0 && supersededOrchestrators.length === 0) {
+              return;
+            }
+            const suffix = commandSuffix ?? (yield* deps.random.uuidV4());
+
+            for (const workerId of workersToRebind.keys()) {
+              yield* deps.threadManagement
+                .dispatch({
+                  type: "thread.metadata.update",
+                  commandId: CommandId.make(`project-orchestrator:rebind:${workerId}:${suffix}`),
+                  threadId: workerId,
+                  managedByThreadId: targetId,
+                })
+                .pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      error._tag === "OrchestratorProjectionError" ||
+                      (error._tag === "OrchestratorDispatchError" &&
+                        typeof error.cause === "string" &&
+                        error.cause.includes("is deleted")),
+                    () => Effect.void,
+                  ),
+                );
+            }
+
+            const stopReason = "Replaced by a fresh project orchestrator session.";
+            for (const oldOrchId of supersededOrchestrators) {
+              const stopCommandId = CommandId.make(
+                `project-orchestrator:stop:${oldOrchId}:${suffix}`,
+              );
+              yield* deps.threadManagement
+                .dispatch({
+                  type: "thread.stop",
+                  commandId: stopCommandId,
+                  threadId: oldOrchId,
+                  reason: stopReason,
+                })
+                .pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      error._tag === "OrchestratorProjectionError" ||
+                      (error._tag === "OrchestratorDispatchError" &&
+                        typeof error.cause === "string" &&
+                        error.cause.includes("is deleted")),
+                    () => Effect.void,
+                  ),
+                );
+              yield* deps.threadManagement
+                .stopDelegatedTasks({
+                  threadId: oldOrchId,
+                  commandId: stopCommandId,
+                  reason: stopReason,
+                })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning(
+                      "stopping delegated tasks during orchestrator rollover failed",
+                      {
+                        projectId: project.id,
+                        orchestratorThreadId: oldOrchId,
+                        cause,
+                      },
+                    ),
+                  ),
+                );
+              yield* deps.threadManagement
+                .dispatch({
+                  type: "thread.archive",
+                  commandId: CommandId.make(`project-orchestrator:archive:${oldOrchId}:${suffix}`),
+                  threadId: oldOrchId,
+                })
+                .pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      error._tag === "OrchestratorProjectionError" ||
+                      (error._tag === "OrchestratorDispatchError" &&
+                        typeof error.cause === "string" &&
+                        (error.cause.includes("already archived") ||
+                          error.cause.includes("is deleted") ||
+                          error.cause.includes("has running delegated tasks"))),
+                    (error) =>
+                      error._tag === "OrchestratorDispatchError" &&
+                      typeof error.cause === "string" &&
+                      error.cause.includes("has running delegated tasks")
+                        ? Effect.logWarning(
+                            "superseded orchestrator still has running delegated tasks; deferring archive until next rollover convergence",
+                            {
+                              projectId: project.id,
+                              orchestratorThreadId: oldOrchId,
+                            },
+                          )
+                        : Effect.void,
+                  ),
+                );
+            }
+          },
+        );
+
         if (existingId !== null && input.freshSession !== true && existingIsActiveOrchestrator) {
+          yield* reconcileProjectOrchestrator(existingId);
           return { projectId: project.id, threadId: existingId, created: false };
         }
 
@@ -1544,72 +1683,7 @@ export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrato
           orchestratorThreadId: launched.threadId,
         });
 
-        if (existingId !== null && existingId !== launched.threadId) {
-          const activeWorkers = yield* deps.orchestrationEngine.listManagedWorkers(existingId);
-          for (const worker of activeWorkers) {
-            if (worker.projectId !== project.id) continue;
-            yield* deps.threadManagement
-              .dispatch({
-                type: "thread.metadata.update",
-                commandId: CommandId.make(
-                  `project-orchestrator:rebind:${worker.id}:${commandSuffix}`,
-                ),
-                threadId: worker.id,
-                managedByThreadId: launched.threadId,
-              })
-              .pipe(
-                Effect.catchIf(
-                  (error) =>
-                    error._tag === "OrchestratorThreadNotFoundError" ||
-                    (error._tag === "OrchestratorDispatchError" &&
-                      typeof error.cause === "string" &&
-                      error.cause.includes("is deleted")),
-                  () => Effect.void,
-                ),
-              );
-          }
-
-          if (existingIsActiveOrchestrator) {
-            yield* deps.threadManagement
-              .interruptThread({
-                projectId: project.id,
-                commandId: CommandId.make(
-                  `project-orchestrator:interrupt:${existingId}:${commandSuffix}`,
-                ),
-                threadId: existingId,
-                reason: "Replaced by a fresh project orchestrator session.",
-              })
-              .pipe(
-                Effect.catchIf(
-                  (error) =>
-                    error._tag === "ThreadManagementThreadNotFoundError" ||
-                    error._tag === "ThreadManagementThreadArchivedError" ||
-                    error._tag === "ThreadManagementThreadNotInterruptibleError" ||
-                    error._tag === "OrchestratorThreadNotFoundError",
-                  () => Effect.void,
-                ),
-              );
-            yield* deps.threadManagement
-              .dispatch({
-                type: "thread.archive",
-                commandId: CommandId.make(
-                  `project-orchestrator:archive:${existingId}:${commandSuffix}`,
-                ),
-                threadId: existingId,
-              })
-              .pipe(
-                Effect.catchIf(
-                  (error) =>
-                    error._tag === "OrchestratorThreadNotFoundError" ||
-                    (error._tag === "OrchestratorDispatchError" &&
-                      typeof error.cause === "string" &&
-                      (error.cause.includes("already archived") ||
-                        error.cause.includes("is deleted"))),
-                  () => Effect.void,
-                ),
-              );
-          }
-        }
+        yield* reconcileProjectOrchestrator(launched.threadId, commandSuffix);
 
         return { projectId: project.id, threadId: launched.threadId, created: true };
       }),
@@ -2212,7 +2286,12 @@ export const layerWsRpc = (
       );
 
       const mutateProject = Effect.fn("ws.projects.mutate")(function* (mutation: ProjectMutation) {
-        return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
+        // Public mutations cannot overwrite orchestratorThreadId; ensureProjectOrchestrator owns it.
+        const sanitized =
+          mutation.type === "project.update" && mutation.orchestratorThreadId !== undefined
+            ? (({ orchestratorThreadId: _ignored, ...rest }) => rest)(mutation)
+            : mutation;
+        return yield* mutateProjectWithClone(projectService, projectCloneTracker, sanitized);
       });
 
       const handlers = ServerWsRpcGroup.of({
@@ -3299,17 +3378,28 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.projectsEnsureOrchestrator]: (input) =>
-          startup.enqueueCommand(
-            ensureProjectOrchestrator(input, {
-              lock: projectOrchestratorLock,
-              projectService,
-              threadManagement,
-              orchestrationEngine,
-              providerRegistry,
-              threadLaunch,
-              random,
-            }),
-          ),
+          startup
+            .enqueueCommand(
+              ensureProjectOrchestrator(input, {
+                lock: projectOrchestratorLock,
+                projectService,
+                threadManagement,
+                orchestrationEngine,
+                providerRegistry,
+                threadLaunch,
+                random,
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "OrchestrationDispatchCommandError"
+                  ? cause
+                  : new OrchestrationDispatchCommandError({
+                      message: cause.message,
+                      cause,
+                    }),
+              ),
+            ),
         [WS_METHODS.projectCloneCancel]: (input) =>
           projectCloneTracker.cancel(input.projectId).pipe(Effect.map((applied) => ({ applied }))),
         [WS_METHODS.projectCloneRetry]: (input) =>

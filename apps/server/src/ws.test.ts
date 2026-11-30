@@ -18,6 +18,7 @@ import {
   AuthSessionId,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
+  CommandId,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   EnvironmentId,
@@ -3187,4 +3188,106 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("projects.mutate strips orchestratorThreadId on project.update", () =>
+  Effect.gen(function* () {
+    const updates: Array<Record<string, unknown>> = [];
+    const exits = yield* Queue.unbounded<string>();
+    const projectId = ProjectId.make("project:ws-strip-orch");
+    const updatedProject = {
+      id: projectId,
+      title: "Stripped",
+      workspaceRoot: "/repo/stripped",
+      repositoryIdentity: null,
+      faviconPath: null,
+      defaultModelSelection: null,
+      defaultThreadEnvMode: null,
+      autoPull: false,
+      projectIcon: null,
+      scripts: [],
+      trackedFolders: [],
+      orchestratorThreadId: null,
+      instructions: "Keep clean.",
+      pinnedContext: [],
+      pinnedAt: null,
+      archivedAt: null,
+      createdAt: "2026-11-30T00:00:00.000Z",
+      updatedAt: "2026-11-30T00:00:00.000Z",
+      deletedAt: null,
+    };
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+        enqueueCommand: (effect) => effect,
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        update: (input) =>
+          Effect.sync(() => {
+            updates.push(input as unknown as Record<string, unknown>);
+            return updatedProject;
+          }),
+      }),
+      Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
+      Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+      Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Exit" ? Queue.offer(exits, response.exit._tag) : Effect.void,
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("mutate-strip-test"),
+            subject: "mutate-strip-test",
+            method: "browser-session-cookie",
+            scopes: AuthEnvironmentScope.literals,
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer(AuthEnvironmentScope.literals)),
+        ),
+      ),
+    );
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("mutate-project"),
+      tag: WS_METHODS.projectsMutate,
+      payload: {
+        type: "project.update",
+        commandId: CommandId.make("cmd:ws-strip-orch"),
+        projectId,
+        orchestratorThreadId: ThreadId.make("thread:hijack-orch"),
+        instructions: "Keep clean.",
+      },
+      headers: Headers.empty,
+    });
+    assert.equal(yield* Queue.take(exits), "Success");
+    assert.equal(updates.length, 1);
+    assert.isUndefined(updates[0]?.orchestratorThreadId);
+    assert.equal(updates[0]?.instructions, "Keep clean.");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
 );

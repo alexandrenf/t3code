@@ -3568,6 +3568,7 @@
   "cf849f230e5cfa72": "Pinned context value",
   "548f9db69b69ff04": "Adding…",
   "32c722abbb7b5274": "Add pinned context",
+  "e377096a5115570a": "This project is not currently available.",
   "2224707fd5445f30": "Choose a project to view and edit its instructions and pinned context.",
   "e3ace3775e0ec66a": [
     {
@@ -3597,6 +3598,7 @@
   "aead92b761823bb0": "\"{project}\"을(를) 제거하지 못했습니다",
   "d94a4382aaf01787": "{count, plural, other {체크아웃 {count}개}}",
   "097a50ffe86aecc6": "프로젝트 이름 저장",
+  "33237ad11ae570d5": "Instructions · {environment}",
   "f881afb8eb087aae": "Project instructions and pinned context",
   "7679d49fbd511b31": "분류",
   "da558d4aa2205fb0": "고정",
@@ -5021,6 +5023,7 @@
   "306a6f95ad9d52f7": "보내지 않음",
   "11276ab6c58b7a25": "새 작업 입력창에서 초안을 엽니다. 삭제하려면 왼쪽으로 스와이프하세요.",
   "99950f3a28d425fa": "환경이 다시 연결되면 보냅니다. 작업을 열어 편집합니다. 삭제하려면 왼쪽으로 스와이프하세요.",
+  "7bc83752854adcf5": "Initialize Project Orchestrator for {project} on {environment}",
   "1bbb5317b0293959": "Initialize Project Orchestrator for {project}",
   "d71048f4fb9cf44a": "동기화 대기 중",
   "0a260c7744afd0be": "대기 중",

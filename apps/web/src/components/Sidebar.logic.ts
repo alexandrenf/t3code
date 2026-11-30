@@ -1079,8 +1079,9 @@ export function resolveSidebarFolderDot(
 }
 
 /**
- * Arranges threads inside a project folder so its orchestrator (if present) stays pinned at the
- * top, followed immediately by its managed workers in their existing order, then standalone threads.
+ * Arranges threads inside a project folder so its primary orchestrator (if present) stays pinned at
+ * the top, followed immediately by its managed workers, and any other active orchestrators in the
+ * folder (such as another environment's checkout) also nest their own managed workers beneath them.
  */
 export function orderProjectFolderThreads<
   TThread extends Pick<SidebarThreadSummary, "environmentId" | "id" | "role" | "managedByThreadId">,
@@ -1093,19 +1094,32 @@ export function orderProjectFolderThreads<
   readonly orchestrator: TThread | null;
   readonly nestedWorkerKeys: ReadonlySet<string>;
 } {
+  // Only fall back to scanning for role === "orchestrator" when no active orchestrator id is known;
+  // otherwise a superseded orchestrator thread in the folder would hide the pinned row for a
+  // pinned/settled/archived active orchestrator.
   const orchestrator =
-    (input.orchestratorThreadId != null
-      ? input.threads.find(
+    input.orchestratorThreadId != null
+      ? (input.threads.find(
           (thread) =>
             thread.id === input.orchestratorThreadId &&
             (input.orchestratorEnvironmentId == null ||
               thread.environmentId === input.orchestratorEnvironmentId),
-        )
-      : undefined) ??
-    input.threads.find((thread) => isOrchestratorThread(thread)) ??
-    null;
+        ) ?? null)
+      : (input.threads.find((thread) => isOrchestratorThread(thread)) ?? null);
 
-  if (orchestrator === null) {
+  const orchestratorKeys = new Set<string>();
+  if (orchestrator !== null) {
+    orchestratorKeys.add(
+      scopedThreadKey(scopeThreadRef(orchestrator.environmentId, orchestrator.id)),
+    );
+  }
+  for (const thread of input.threads) {
+    if (isOrchestratorThread(thread)) {
+      orchestratorKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+    }
+  }
+
+  if (orchestratorKeys.size === 0) {
     return {
       threads: [...input.threads],
       orchestrator: null,
@@ -1113,27 +1127,46 @@ export function orderProjectFolderThreads<
     };
   }
 
-  const workers: TThread[] = [];
-  const standalone: TThread[] = [];
+  const workersByOrchestratorKey = new Map<string, TThread[]>();
   const nestedWorkerKeys = new Set<string>();
-
   for (const thread of input.threads) {
-    if (thread.environmentId === orchestrator.environmentId && thread.id === orchestrator.id) {
-      continue;
-    }
-    if (
-      thread.environmentId === orchestrator.environmentId &&
-      thread.managedByThreadId === orchestrator.id
-    ) {
-      workers.push(thread);
-      nestedWorkerKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
-    } else {
-      standalone.push(thread);
-    }
+    if (thread.managedByThreadId == null) continue;
+    const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (orchestratorKeys.has(threadKey)) continue;
+    const managerKey = scopedThreadKey(
+      scopeThreadRef(thread.environmentId, thread.managedByThreadId),
+    );
+    if (!orchestratorKeys.has(managerKey)) continue;
+    const list = workersByOrchestratorKey.get(managerKey);
+    if (list) list.push(thread);
+    else workersByOrchestratorKey.set(managerKey, [thread]);
+    nestedWorkerKeys.add(threadKey);
+  }
+
+  const orderedInput =
+    orchestrator !== null
+      ? [
+          orchestrator,
+          ...input.threads.filter(
+            (thread) =>
+              !(
+                thread.environmentId === orchestrator.environmentId && thread.id === orchestrator.id
+              ),
+          ),
+        ]
+      : input.threads;
+
+  const ordered: TThread[] = [];
+  for (const thread of orderedInput) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (nestedWorkerKeys.has(key)) continue;
+    ordered.push(thread);
+    const workers = workersByOrchestratorKey.get(key);
+    if (workers) ordered.push(...workers);
   }
 
   return {
-    threads: [orchestrator, ...workers, ...standalone],
+    threads: ordered,
     orchestrator,
     nestedWorkerKeys,
   };

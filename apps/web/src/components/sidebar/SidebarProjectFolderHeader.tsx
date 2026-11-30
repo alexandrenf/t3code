@@ -1,6 +1,10 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ContextMenuSource } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type ContextMenuSource,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { ChevronDownIcon, LayersIcon, SquarePenIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
@@ -8,6 +12,7 @@ import { memo } from "react";
 import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import { useEnvironmentScope } from "../../state/session";
 import { useUiStateStore } from "../../uiStateStore";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -146,10 +151,13 @@ export const SidebarProjectOrchestratorRow = memo(function SidebarProjectOrchest
   group: SidebarProjectSnapshot;
   navigationParent: string;
   isActive: boolean;
-  disabled: boolean;
+  hasExistingOrchestrator: boolean;
+  targetEnvironmentId: EnvironmentId;
   onOpen: (group: SidebarProjectSnapshot) => void;
 }) {
   const gt = useGT();
+  const canOperate = useEnvironmentScope(props.targetEnvironmentId, AuthOrchestrationOperateScope);
+  const disabled = !props.hasExistingOrchestrator && !canOperate;
   const rowId = `orchestrator:${props.group.projectKey}`;
   return (
     <li data-testid="sidebar-project-orchestrator" className="list-none">
@@ -159,7 +167,7 @@ export const SidebarProjectOrchestratorRow = memo(function SidebarProjectOrchest
         data-sidebar-parent={props.navigationParent}
         aria-label={gt("Open Orchestrator for {project}", { project: props.group.displayName })}
         aria-current={props.isActive ? "page" : undefined}
-        disabled={props.disabled}
+        disabled={disabled}
         onClick={() => props.onOpen(props.group)}
         className={cn(
           "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md pe-2.5 ps-9 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-50",

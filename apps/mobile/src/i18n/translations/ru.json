@@ -3622,6 +3622,7 @@
   "cf849f230e5cfa72": "Pinned context value",
   "548f9db69b69ff04": "Adding…",
   "32c722abbb7b5274": "Add pinned context",
+  "e377096a5115570a": "This project is not currently available.",
   "2224707fd5445f30": "Choose a project to view and edit its instructions and pinned context.",
   "e3ace3775e0ec66a": [
     {
@@ -3651,6 +3652,7 @@
   "aead92b761823bb0": "Не удалось удалить «{project}»",
   "d94a4382aaf01787": "{count, plural, one {{count} копия} few {{count} копии} many {{count} копий} other {{count} копии}}",
   "097a50ffe86aecc6": "Сохранить название проекта",
+  "33237ad11ae570d5": "Instructions · {environment}",
   "f881afb8eb087aae": "Project instructions and pinned context",
   "7679d49fbd511b31": "Упорядочить",
   "da558d4aa2205fb0": "Закрепить",
@@ -5115,6 +5117,7 @@
   "306a6f95ad9d52f7": "Неотправленные",
   "11276ab6c58b7a25": "Открывает черновик в поле ввода новой задачи. Смахните влево, чтобы удалить.",
   "99950f3a28d425fa": "Отправится при переподключении окружения. Открывает задачу для редактирования. Смахните влево, чтобы удалить.",
+  "7bc83752854adcf5": "Initialize Project Orchestrator for {project} on {environment}",
   "1bbb5317b0293959": "Initialize Project Orchestrator for {project}",
   "d71048f4fb9cf44a": "Ожидает синхронизации",
   "0a260c7744afd0be": "Ожидает",

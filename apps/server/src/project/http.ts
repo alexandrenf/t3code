@@ -59,7 +59,12 @@ export const layer = HttpApiBuilder.group(
           for (const scope of requiredScopesForProjectMutation(args.payload)) {
             yield* requireEnvironmentScope(scope);
           }
-          const operation = mutateProjectWithClone(projects, projectClones, args.payload);
+          const payload =
+            args.payload.type === "project.update" &&
+            args.payload.orchestratorThreadId !== undefined
+              ? (({ orchestratorThreadId: _ignored, ...rest }) => rest)(args.payload)
+              : args.payload;
+          const operation = mutateProjectWithClone(projects, projectClones, payload);
           return yield* startup
             .enqueueCommand(operation)
             .pipe(traceLocalHandlerWork, Effect.catch(failProjectMutation));

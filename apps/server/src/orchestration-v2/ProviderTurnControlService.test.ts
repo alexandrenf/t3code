@@ -202,6 +202,7 @@ function layerProjectionStore(
       getThreadSnapshot: () => Effect.die("unused getThreadSnapshot"),
       getThreadSnapshotWindow: () => Effect.die("unused getThreadSnapshotWindow"),
       getPullRequestSnapshot: () => Effect.die("unused getPullRequestSnapshot"),
+      listActiveManagedWorkers: () => Effect.die("unused listActiveManagedWorkers"),
     }),
   );
 }

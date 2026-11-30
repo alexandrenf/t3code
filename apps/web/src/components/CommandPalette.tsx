@@ -10,6 +10,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { getProjectOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import {
   canCreateProjectInEnvironment,
   getCloneDestinationBrowsePath,
@@ -1872,11 +1873,19 @@ function OpenCommandPaletteDialog(props: {
     });
   }
   const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
+  const connectedEnvironmentIds = new Set(
+    environments
+      .filter((environment) => environment.connection.phase === "connected")
+      .map((environment) => environment.environmentId),
+  );
   const orchestratorProjectTarget = resolveOrchestratorProjectTarget({
     projects,
+    projectGroups,
     contextualProjectRef,
     supportsOrchestration: (environmentId) =>
       serverConfigs.get(environmentId)?.environment.capabilities.projectOrchestration === true,
+    hasActiveOrchestrator: (project) => getProjectOrchestratorThread(threads, project) !== null,
+    isEnvironmentConnected: (environmentId) => connectedEnvironmentIds.has(environmentId),
   });
   if (orchestratorProjectTarget !== null) {
     actionItems.push({

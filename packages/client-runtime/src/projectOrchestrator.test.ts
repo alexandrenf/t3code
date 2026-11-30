@@ -135,4 +135,31 @@ describe("projectOrchestrator helpers", () => {
       worker3.id,
     ]);
   });
+
+  it("ignores archived orchestrators and does not fall back to stale orchestrators when orchestratorThreadId is set", () => {
+    const staleOrchestrator = makeShell({
+      id: ThreadId.make("thread-orch-old"),
+      role: "orchestrator",
+    });
+    const archivedCurrent = makeShell({
+      id: orchestratorId,
+      role: "orchestrator",
+      archivedAt: "2026-11-30T01:00:00.000Z",
+    });
+    const project = {
+      environmentId: envId,
+      id: projectId,
+      orchestratorThreadId: orchestratorId,
+    } as Pick<EnvironmentProject, "environmentId" | "id" | "orchestratorThreadId">;
+
+    expect(getProjectOrchestratorThread([staleOrchestrator, archivedCurrent], project)).toBeNull();
+    expect(getProjectOrchestratorThread([staleOrchestrator], project)).toBeNull();
+    expect(
+      getProjectOrchestratorThread([staleOrchestrator], {
+        environmentId: envId,
+        id: projectId,
+        orchestratorThreadId: null,
+      })?.id,
+    ).toBe(staleOrchestrator.id);
+  });
 });

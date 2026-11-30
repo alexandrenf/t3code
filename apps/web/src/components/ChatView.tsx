@@ -3639,6 +3639,7 @@ export default function ChatView(props: ChatViewProps) {
         activeThreadRef !== null &&
         isOrchestratorThread(activeThreadShell) ? (
           <OrchestratorWorkerBoard
+            key={scopedThreadKey(activeThreadRef)}
             orchestratorRef={activeThreadRef}
             projectId={activeThread.projectId}
             onNavigateToThread={handleNavigateToThreadStable}

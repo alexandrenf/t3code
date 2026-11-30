@@ -565,10 +565,20 @@ function useSidebarThreads(input: {
             folder.group.memberProjects
               .map((member) => getProjectOrchestratorThread(threads, member))
               .find((candidate): candidate is EnvironmentThreadShell => candidate !== null) ?? null;
+          const configuredOrchestratorMember =
+            groupOrchestrator === null
+              ? (folder.group.memberProjects.find(
+                  (member) => member.orchestratorThreadId != null,
+                ) ?? null)
+              : null;
           const arranged = orderProjectFolderThreads({
             threads: folder.threads,
-            orchestratorThreadId: groupOrchestrator?.id ?? null,
-            orchestratorEnvironmentId: groupOrchestrator?.environmentId ?? null,
+            orchestratorThreadId:
+              groupOrchestrator?.id ?? configuredOrchestratorMember?.orchestratorThreadId ?? null,
+            orchestratorEnvironmentId:
+              groupOrchestrator?.environmentId ??
+              configuredOrchestratorMember?.environmentId ??
+              null,
           });
           const collapsedHidden = arranged.threads.filter(
             (thread) => threadShellKey(thread) !== routeRowThreadKey,
@@ -3908,13 +3918,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   routeRowThreadKey === existingOrchestratorKey &&
                                   !threadByKey.has(existingOrchestratorKey)
                                 }
-                                disabled={
-                                  existingOrchestrator === null &&
-                                  !readEnvironmentScope(
-                                    targetProject.environmentId,
-                                    AuthOrchestrationOperateScope,
-                                  )
-                                }
+                                hasExistingOrchestrator={existingOrchestrator !== null}
+                                targetEnvironmentId={targetProject.environmentId}
                                 onOpen={openProjectOrchestrator}
                               />,
                             );

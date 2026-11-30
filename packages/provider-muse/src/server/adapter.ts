@@ -1931,6 +1931,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       ) {
         if (closed || (broken && !relaunchable))
           return yield* protocolError("Muse host is unavailable; reopen the session");
+        const previousNativeSessionId = nativeSessionId;
         if (broken) {
           yield* Effect.logWarning("Relaunching the Muse host after a failure");
           yield* launchHost();
@@ -1960,6 +1961,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         if (thread) return yield* protocolError("Open a new host to attach another Muse session");
         let missingNativeSession = false;
         return yield* Effect.gen(function* () {
+          if (!requestedId || requestedId !== previousNativeSessionId) {
+            appContextDelivered = undefined;
+          }
           nativeSessionId = requestedId ?? host.connection.mintCommandId();
           const mcpSession = yield* mcpSessions.read(args.threadId);
           if (mcpSession && !host.initializeResult.grantedCapabilities.includes("sessionMcp"))

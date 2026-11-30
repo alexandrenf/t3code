@@ -3575,6 +3575,7 @@
   "cf849f230e5cfa72": "Pinned context value",
   "548f9db69b69ff04": "Adding…",
   "32c722abbb7b5274": "Add pinned context",
+  "e377096a5115570a": "This project is not currently available.",
   "2224707fd5445f30": "Choose a project to view and edit its instructions and pinned context.",
   "e3ace3775e0ec66a": [
     {
@@ -3604,6 +3605,7 @@
   "aead92b761823bb0": "Failed to remove \"{project}\"",
   "d94a4382aaf01787": "{count, plural, one {{count} checkout} other {{count} checkouts}}",
   "097a50ffe86aecc6": "Save project name",
+  "33237ad11ae570d5": "Instructions · {environment}",
   "f881afb8eb087aae": "Project instructions and pinned context",
   "7679d49fbd511b31": "Organize",
   "da558d4aa2205fb0": "Pin",
@@ -5045,6 +5047,7 @@
   "306a6f95ad9d52f7": "Unsent",
   "11276ab6c58b7a25": "Opens the draft in the new task composer. Swipe left to discard.",
   "99950f3a28d425fa": "Sends when the environment reconnects. Opens the task for editing. Swipe left to delete.",
+  "7bc83752854adcf5": "Initialize Project Orchestrator for {project} on {environment}",
   "1bbb5317b0293959": "Initialize Project Orchestrator for {project}",
   "d71048f4fb9cf44a": "Waiting to sync",
   "0a260c7744afd0be": "Waiting",

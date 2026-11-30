@@ -531,6 +531,7 @@ export interface OrchestratorV2Shape {
   >;
   readonly listManagedWorkers: (
     orchestratorThreadId: ThreadId,
+    options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, OrchestratorV2Error>;
   readonly countThreads: () => Effect.Effect<number, OrchestratorV2Error>;
   readonly listActiveShellIndex: () => Effect.Effect<
@@ -4120,6 +4121,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly projectId: ProjectId;
       readonly role: OrchestrationV2AppThread["role"];
       readonly lineage?: OrchestrationV2AppThread["lineage"];
+      readonly delegatedFrom?: OrchestrationV2AppThread["delegatedFrom"];
+      readonly workflowRun?: OrchestrationV2AppThread["workflowRun"];
       readonly managedByThreadId: ThreadId;
     }) {
       const reject = (cause: string) =>
@@ -4137,11 +4140,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       }
       if (
-        input.lineage !== undefined &&
-        (input.lineage.relationshipToParent === "subagent" || input.lineage.sideChat === true)
+        (input.lineage !== undefined &&
+          (input.lineage.relationshipToParent === "subagent" ||
+            input.lineage.sideChat === true ||
+            input.lineage.workflowStep === true)) ||
+        input.delegatedFrom !== undefined ||
+        input.workflowRun !== undefined
       ) {
         return yield* reject(
-          `Subagent or side-chat thread ${input.threadId} cannot be attached as a managed worker.`,
+          `Subagent, delegated, workflow, or side-chat thread ${input.threadId} cannot be attached as a managed worker.`,
         );
       }
       const manager = yield* projectionStore
@@ -4156,6 +4163,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* reject(
           `Thread ${input.managedByThreadId} is not an active orchestrator in project ${input.projectId} and cannot manage ${input.threadId}.`,
+        );
+      }
+      const project = yield* projects.get(input.projectId).pipe(mapDispatchError(input.command));
+      if (
+        Option.isSome(project) &&
+        project.value.orchestratorThreadId !== null &&
+        project.value.orchestratorThreadId !== manager.id
+      ) {
+        return yield* reject(
+          `Thread ${input.managedByThreadId} is no longer the active orchestrator for project ${input.projectId}.`,
         );
       }
     },
@@ -4187,6 +4204,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         projectId: command.projectId,
         role: command.role,
+        delegatedFrom: command.delegatedFrom,
+        workflowRun: command.workflowRun,
         managedByThreadId: command.managedByThreadId,
       });
     }
@@ -4679,6 +4698,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       command.type === "thread.metadata.update" &&
+      thread.role === "orchestrator" &&
+      (command.managedByThreadId !== undefined || command.orchestratorMuted === true)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Orchestrator thread ${command.threadId} cannot have managed worker binding or mute state modified.`,
+      });
+    }
+    if (
+      command.type === "thread.metadata.update" &&
       command.managedByThreadId !== undefined &&
       command.managedByThreadId !== null
     ) {
@@ -4688,6 +4718,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projectId: thread.projectId,
         role: thread.role,
         lineage: thread.lineage,
+        delegatedFrom: thread.delegatedFrom,
+        workflowRun: thread.workflowRun,
         managedByThreadId: command.managedByThreadId,
       });
     }
@@ -4716,6 +4748,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${command.threadId} is not archived.`,
       });
+    }
+    if (command.type === "thread.unarchive" && thread.role === "orchestrator") {
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      if (
+        Option.isSome(project) &&
+        project.value.orchestratorThreadId !== null &&
+        project.value.orchestratorThreadId !== thread.id
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Orchestrator thread ${command.threadId} has been superseded by ${project.value.orchestratorThreadId} and cannot be unarchived.`,
+        });
+      }
     }
     if (
       (command.type === "thread.settle" ||
@@ -7848,6 +7894,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode = { type: "start_immediately" };
     }
     const freshContext = command.freshContext === true;
+    if (freshContext && projection.thread.role === "orchestrator") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Orchestrator thread ${command.threadId} does not support freshContext; start a fresh orchestrator session instead.`,
+      });
+    }
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
     // A run that continues one cut short still owes that run's result.
     const continuedRunId =
@@ -17753,9 +17806,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     ),
     listManagedWorkers: Effect.fn("OrchestratorV2.listManagedWorkers")(
-      function (orchestratorThreadId) {
+      function (orchestratorThreadId, options) {
         return projectionStore
-          .listManagedWorkers(orchestratorThreadId)
+          .listManagedWorkers(orchestratorThreadId, options)
           .pipe(
             Effect.mapError(
               (cause) => new OrchestratorProjectionError({ threadId: orchestratorThreadId, cause }),
@@ -17818,25 +17871,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     ),
-    openLiveStoredEvents: () =>
-      eventSink.latestSequence().pipe(
-        Effect.map((latest) =>
-          eventSink.stream({ afterSequence: latest }).pipe(
-            Stream.mapError(
-              (cause) =>
-                new OrchestratorDomainEventStreamError({
-                  cause,
-                }),
-            ),
-          ),
-        ),
+    openLiveStoredEvents: Effect.fn("OrchestratorV2.openLiveStoredEvents")(function* () {
+      const latest = yield* eventSink.latestSequence().pipe(
         Effect.mapError(
           (cause) =>
             new OrchestratorDomainEventStreamError({
               cause,
             }),
         ),
-      ),
+      );
+      return eventSink.stream({ afterSequence: latest }).pipe(
+        Stream.mapError(
+          (cause) =>
+            new OrchestratorDomainEventStreamError({
+              cause,
+            }),
+        ),
+      );
+    }),
     streamStoredEventsFrom: (input) =>
       eventSink.stream({ ...input, bounded: true }).pipe(
         Stream.mapError(

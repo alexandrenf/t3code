@@ -658,6 +658,7 @@ const startTurn = Effect.fnUntraced(function* (
   runOrdinal = 1,
   threadId = THREAD_ID,
   continuation = false,
+  appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
 ) {
   const appThread = yield* makeAppThread(model, threadId);
   const runId = RunId.make(`run:${threadId}:${runOrdinal}`);
@@ -670,6 +671,7 @@ const startTurn = Effect.fnUntraced(function* (
     attemptId: RunAttemptId.make(`run-attempt:${runId}:1`),
     rootNodeId: NodeId.make(`node:${runId}:root`),
     providerThread,
+    ...(appContext === undefined ? {} : { appContext }),
     message: {
       messageId: `message:${threadId}:${runOrdinal}` as never,
       text,
@@ -7629,6 +7631,289 @@ describe("PiAdapterV2", () => {
       yield* fake.takeRequest("get_state");
       const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
       assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("resends appContext after an idle compaction_end", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const appContext = [
+        {
+          key: "t3_project_orchestrator_role",
+          text: "Coordinate project work.",
+          kind: "application" as const,
+        },
+      ];
+
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "turn 1",
+        undefined,
+        1,
+        THREAD_ID,
+        false,
+        appContext,
+      );
+      const firstPrompt = yield* fake.takeRequest("prompt");
+      assert.include(
+        String(firstPrompt["message"]),
+        "<t3_project_orchestrator_role>Coordinate project work.</t3_project_orchestrator_role>",
+      );
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* fake.takeRequest("get_state");
+      yield* takeEvent((event) => event.type === "turn.terminal");
+
+      // Idle compaction (no active turn): must clear appContextDelivered.
+      yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+      yield* fake.emit({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { summary: "compacted idle", tokensBefore: 10_000, estimatedTokensAfter: 2_000 },
+        aborted: false,
+        willRetry: false,
+      });
+      // Dialog barrier proves the pump processed compaction_end before turn 2 starts.
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "idle-compaction-barrier",
+        method: "confirm",
+        title: "Continue?",
+      });
+      yield* takeEvent((event) => event.type === "runtime_request.updated");
+
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "turn 2",
+        undefined,
+        2,
+        THREAD_ID,
+        false,
+        appContext,
+      );
+      const secondPrompt = yield* fake.takeRequest("prompt");
+      assert.include(
+        String(secondPrompt["message"]),
+        "<t3_project_orchestrator_role>Coordinate project work.</t3_project_orchestrator_role>",
+      );
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* fake.takeRequest("get_state");
+      yield* takeEvent((event) => event.type === "turn.terminal");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "prepends appContext at flush time for startTurn and steerTurn held across compaction",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const roleContext = {
+          key: "t3_project_orchestrator_role",
+          text: "Coordinate project work.",
+          kind: "application" as const,
+        };
+        const noteContext = {
+          key: "mcp_app_note",
+          text: "Updated note during steer",
+        };
+
+        // Turn 1 delivers roleContext.
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          "turn 1",
+          undefined,
+          1,
+          THREAD_ID,
+          false,
+          [roleContext],
+        );
+        const firstPrompt = yield* fake.takeRequest("prompt");
+        assert.include(String(firstPrompt["message"]), "Coordinate project work.");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({ type: "agent_settled" });
+        yield* fake.takeRequest("get_state");
+        yield* takeEvent((event) => event.type === "turn.terminal");
+
+        // Detached compaction begins; both startTurn and steerTurn are held.
+        fake.setCompacting(true);
+        yield* fake.emit({ type: "compaction_start", reason: "manual" });
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "held-compaction-barrier",
+          method: "confirm",
+          title: "Continue?",
+        });
+        yield* takeEvent((event) => event.type === "runtime_request.updated");
+
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          "held start prompt",
+          undefined,
+          2,
+          THREAD_ID,
+          false,
+          [roleContext],
+        );
+        const turn2Event = yield* takeEvent(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        );
+        if (turn2Event.type !== "provider_turn.updated") return assert.fail("expected turn");
+
+        yield* runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: RunId.make(`run:${THREAD_ID}:2`),
+          providerThread,
+          providerTurnId: turn2Event.providerTurn.id,
+          message: {
+            messageId: `message:${THREAD_ID}:steer-held` as never,
+            text: "held steer prompt",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          appContext: [roleContext, noteContext],
+        });
+
+        // Finish compaction: held startTurn must receive roleContext, held steerTurn must dedupe roleContext and include noteContext.
+        fake.setCompacting(false);
+        yield* fake.emit({
+          type: "compaction_end",
+          reason: "manual",
+          result: { summary: "compacted", tokensBefore: 10_000, estimatedTokensAfter: 2_000 },
+          aborted: false,
+          willRetry: false,
+        });
+        const flushedStart = yield* fake.takeRequest("prompt");
+        const flushedSteer = yield* fake.takeRequest("prompt");
+        assert.include(
+          String(flushedStart["message"]),
+          "<t3_project_orchestrator_role>Coordinate project work.</t3_project_orchestrator_role>",
+        );
+        assert.isTrue(String(flushedStart["message"]).endsWith("held start prompt"));
+        assert.notInclude(String(flushedSteer["message"]), "t3_project_orchestrator_role");
+        assert.include(
+          String(flushedSteer["message"]),
+          "<external_mcp_app_note>Updated note during steer</external_mcp_app_note>",
+        );
+        assert.isTrue(String(flushedSteer["message"]).endsWith("held steer prompt"));
+
+        yield* fake.emit({ type: "agent_start" });
+        fake.queueState({ isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+
+        // Turn 3 must dedupe both roleContext and noteContext since turn 2 completed after flush.
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          "turn 3",
+          undefined,
+          3,
+          THREAD_ID,
+          false,
+          [roleContext, noteContext],
+        );
+        const turn3Prompt = yield* fake.takeRequest("prompt");
+        assert.equal(turn3Prompt["message"], "turn 3");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({ type: "agent_settled" });
+        yield* fake.takeRequest("get_state");
+        yield* takeEvent((event) => event.type === "turn.terminal");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("resends appContext after an extension switches session files via ctx.newSession", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const appContext = [
+        {
+          key: "t3_project_orchestrator_role",
+          text: "Coordinate project work.",
+          kind: "application" as const,
+        },
+      ];
+
+      // Turn 1 delivers appContext, and an extension calls ctx.newSession() during the turn.
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "turn 1",
+        undefined,
+        1,
+        THREAD_ID,
+        false,
+        appContext,
+      );
+      const firstPrompt = yield* fake.takeRequest("prompt");
+      assert.include(
+        String(firstPrompt["message"]),
+        "<t3_project_orchestrator_role>Coordinate project work.</t3_project_orchestrator_role>",
+      );
+      fake.reloadExtensions("/fake/new-session-file.jsonl");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* fake.takeRequest("get_state");
+      yield* takeEvent((event) => event.type === "turn.terminal");
+
+      // Turn 2 runs on the new session file and must re-deliver appContext.
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "turn 2 on new file",
+        undefined,
+        2,
+        THREAD_ID,
+        false,
+        appContext,
+      );
+      const secondPrompt = yield* fake.takeRequest("prompt");
+      assert.include(
+        String(secondPrompt["message"]),
+        "<t3_project_orchestrator_role>Coordinate project work.</t3_project_orchestrator_role>",
+      );
+      assert.isTrue(String(secondPrompt["message"]).endsWith("turn 2 on new file"));
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* fake.takeRequest("get_state");
+      yield* takeEvent((event) => event.type === "turn.terminal");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

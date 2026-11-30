@@ -456,80 +456,6 @@ export const ChatHeader = memo(function ChatHeader({
               <T>Orchestrator</T>
             </Badge>
           ) : null}
-          {renamingTitle === null && isManagedWorker && activeThreadManagedByThreadId ? (
-            <div
-              data-testid="chat-header-managed-worker-pill"
-              className="inline-flex shrink-0 items-center gap-0.5 rounded-sm border border-border/70 bg-muted/40 ps-1.5 pe-0.5"
-            >
-              <SharedTooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    onClick={() => onOpenThread(activeThreadManagedByThreadId)}
-                    className="inline-flex cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  />
-                }
-                label={
-                  <>
-                    <T>Open Project Orchestrator</T>
-                  </>
-                }
-              >
-                <LayersIcon aria-hidden className="size-3 shrink-0" />
-                <span>
-                  <T>Managed by Orchestrator</T>
-                </span>
-              </SharedTooltipTrigger>
-              <SharedTooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost-muted"
-                    size="icon-xs"
-                    disabled={!canOperateThread || updatingOrchestratorState}
-                    aria-label={
-                      isOrchestratorMuted
-                        ? gt("Unmute orchestrator updates")
-                        : gt("Mute orchestrator updates")
-                    }
-                    onClick={() => void toggleWorkerMuted()}
-                  />
-                }
-                label={
-                  isOrchestratorMuted ? (
-                    <>
-                      <T>Unmute orchestrator updates</T>
-                    </>
-                  ) : (
-                    <>
-                      <T>Mute orchestrator updates</T>
-                    </>
-                  )
-                }
-              >
-                {isOrchestratorMuted ? <VolumeXIcon aria-hidden /> : <Volume2Icon aria-hidden />}
-              </SharedTooltipTrigger>
-              <SharedTooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost-muted"
-                    size="icon-xs"
-                    disabled={!canOperateThread || updatingOrchestratorState}
-                    aria-label={gt("Detach from Orchestrator")}
-                    onClick={() => void detachWorker()}
-                  />
-                }
-                label={
-                  <>
-                    <T>Detach from Orchestrator</T>
-                  </>
-                }
-              >
-                <UnlinkIcon aria-hidden />
-              </SharedTooltipTrigger>
-            </div>
-          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}
@@ -549,6 +475,83 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      {renamingTitle === null && isManagedWorker && activeThreadManagedByThreadId ? (
+        <div
+          data-testid="chat-header-managed-worker-pill"
+          className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-0.5 rounded-sm border border-border/70 bg-muted/40 ps-1.5 pe-0.5"
+        >
+          <SharedTooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={() => onOpenThread(activeThreadManagedByThreadId)}
+                className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              />
+            }
+            label={
+              <>
+                <T>Open Project Orchestrator</T>
+              </>
+            }
+          >
+            <LayersIcon aria-hidden className="size-3 shrink-0" />
+            <span className="hidden truncate sm:inline">
+              <T>Managed by Orchestrator</T>
+            </span>
+            <span className="truncate sm:hidden">
+              <T>Orchestrator</T>
+            </span>
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-xs"
+                disabled={!canOperateThread || updatingOrchestratorState}
+                aria-label={
+                  isOrchestratorMuted
+                    ? gt("Unmute orchestrator updates")
+                    : gt("Mute orchestrator updates")
+                }
+                onClick={() => void toggleWorkerMuted()}
+              />
+            }
+            label={
+              isOrchestratorMuted ? (
+                <>
+                  <T>Unmute orchestrator updates</T>
+                </>
+              ) : (
+                <>
+                  <T>Mute orchestrator updates</T>
+                </>
+              )
+            }
+          >
+            {isOrchestratorMuted ? <VolumeXIcon aria-hidden /> : <Volume2Icon aria-hidden />}
+          </SharedTooltipTrigger>
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-xs"
+                disabled={!canOperateThread || updatingOrchestratorState}
+                aria-label={gt("Detach from Orchestrator")}
+                onClick={() => void detachWorker()}
+              />
+            }
+            label={
+              <>
+                <T>Detach from Orchestrator</T>
+              </>
+            }
+          >
+            <UnlinkIcon aria-hidden />
+          </SharedTooltipTrigger>
+        </div>
+      ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

@@ -229,6 +229,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
+        if (input.managed === true && caller?.role !== "orchestrator")
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "managed:true is only allowed from a Project Orchestrator thread.",
+          });
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
@@ -471,20 +476,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         }
         const isManaged =
           input.managed ?? (caller?.role === "orchestrator" && caller.projectId === projectId);
-        if (input.managed === true && caller === undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "managed:true requires an agent running inside a T3 thread.",
-          });
-        if (
-          input.managed === true &&
-          caller !== undefined &&
-          (caller.role === "worker" || caller.managedByThreadId != null)
-        )
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "A managed worker thread cannot launch nested managed worker threads.",
-          });
         if (isManaged && caller !== undefined && caller.projectId !== projectId)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",

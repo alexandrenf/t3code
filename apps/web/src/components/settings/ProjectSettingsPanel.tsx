@@ -693,7 +693,7 @@ function ProjectDetail({
           ) : null}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
-        <ProjectOrchestratorSettings members={group.memberProjects} canEditGroup={canEditGroup} />
+        <ProjectOrchestratorSettings members={group.memberProjects} />
         <ProjectActionsSettings />
         <ProjectRepositoriesSettings members={group.memberProjects} />
         <ProjectWorktreeLayoutSettings members={group.memberProjects} />

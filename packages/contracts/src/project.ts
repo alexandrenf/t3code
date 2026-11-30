@@ -51,7 +51,8 @@ export type ProjectScript = typeof ProjectScript.Type;
 export const PROJECT_TRACKED_FOLDERS_MAX = 128;
 export const PROJECT_INSTRUCTIONS_MAX_LENGTH = 32_000;
 export const PROJECT_PINNED_CONTEXT_MAX = 32;
-const PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH = 8_000;
+export const PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH = 160;
+export const PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH = 8_000;
 
 export const ProjectInstructions = Schema.String.check(
   Schema.isMaxLength(PROJECT_INSTRUCTIONS_MAX_LENGTH),
@@ -64,7 +65,7 @@ export type ProjectPinnedContextKind = typeof ProjectPinnedContextKind.Type;
 export const ProjectPinnedContextEntry = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   kind: ProjectPinnedContextKind,
-  label: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH)),
   value: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH)),
   addedAt: IsoDateTime,
 });

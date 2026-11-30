@@ -8,7 +8,9 @@ import {
   AuthOrchestrationOperateScope,
   EnvironmentId,
   PROJECT_INSTRUCTIONS_MAX_LENGTH,
+  PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH,
   PROJECT_PINNED_CONTEXT_MAX,
+  PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH,
   ProjectId,
   type ProjectPinnedContextEntry,
   type ProjectPinnedContextKind,
@@ -30,20 +32,23 @@ import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { useProject } from "../../state/entities";
+import { useEnvironmentPresentation } from "../../state/presentation";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import {
+  canAddProjectPinnedContext,
+  resolveProjectInstructionsEditorState,
+  resolveSettingsProjectInstructionsTarget,
+  type ProjectInstructionsDraft,
+  type ProjectInstructionsRouteParams,
+} from "./projectInstructions.logic";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 
-type ProjectInstructionsRouteParams =
-  | {
-      readonly environmentId?: string;
-      readonly projectId?: string;
-    }
-  | undefined;
+export { resolveProjectInstructionsEditorState };
 
 const PINNED_CONTEXT_KINDS: ReadonlyArray<ProjectPinnedContextKind> = ["note", "file", "url"];
 
@@ -74,16 +79,13 @@ export function SettingsProjectInstructionsRouteScreen({
       : null,
   );
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
-  const fallbackProject = (() => {
-    if (routeProject !== null) return routeProject;
-    const group = projectGroups.find((entry) => entry.key === selectedProjectKey);
-    const selectedEnvironmentIds = new Set(selectedTargets.map((entry) => entry.environmentId));
-    return (
-      group?.members
-        .map((entry) => entry.project)
-        .find((project) => selectedEnvironmentIds.has(project.environmentId)) ?? null
-    );
-  })();
+  const target = resolveSettingsProjectInstructionsTarget({
+    routeParams: route.params,
+    routeProject,
+    projectGroups,
+    selectedProjectKey,
+    selectedTargets,
+  });
 
   return (
     <SettingsScreen title={gt("Instructions")}>
@@ -94,14 +96,18 @@ export function SettingsProjectInstructionsRouteScreen({
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {fallbackProject === null ? (
+        {target.kind === "missing-route-project" ? (
+          <Text className="px-2 text-base text-foreground-muted">
+            <T>This project is not currently available.</T>
+          </Text>
+        ) : target.kind === "no-project" ? (
           <Text className="px-2 text-base text-foreground-muted">
             <T>Choose a project to view and edit its instructions and pinned context.</T>
           </Text>
         ) : (
           <ProjectInstructionsContent
-            key={`${fallbackProject.environmentId}:${fallbackProject.id}`}
-            project={fallbackProject}
+            key={`${target.project.environmentId}:${target.project.id}`}
+            project={target.project}
           />
         )}
       </ScrollView>
@@ -109,39 +115,11 @@ export function SettingsProjectInstructionsRouteScreen({
   );
 }
 
-export interface ProjectInstructionsDraft {
-  readonly serverValue: string;
-  readonly value: string;
-  readonly saved?: boolean;
-}
-
-export function resolveProjectInstructionsEditorState(input: {
-  readonly data: { readonly instructions?: string | null } | null;
-  readonly isPending: boolean;
-  readonly error: string | null;
-  readonly draft: ProjectInstructionsDraft | null;
-}) {
-  const detailsLoaded = input.data !== null && !input.isPending && input.error === null;
-  const serverInstructions = input.data?.instructions ?? "";
-  const activeDraft =
-    input.draft !== null && input.draft.serverValue === serverInstructions ? input.draft : null;
-  const displayedInstructions = activeDraft?.value ?? serverInstructions;
-  const instructionsDirty =
-    activeDraft !== null &&
-    activeDraft.saved !== true &&
-    activeDraft.value.trim() !== serverInstructions.trim();
-  return {
-    detailsLoaded,
-    serverInstructions,
-    activeDraft,
-    displayedInstructions,
-    instructionsDirty,
-  };
-}
-
 function ProjectInstructionsContent(props: { readonly project: EnvironmentProject }) {
   const { project } = props;
   const gt = useGT();
+  const { presentation } = useEnvironmentPresentation(project.environmentId);
+  const environmentLabel = presentation?.entry.target.label ?? null;
   const canEdit = useEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope);
   const detailsQuery = useEnvironmentQuery(
     projectEnvironment.details({
@@ -260,7 +238,14 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
     if (!canEdit || !detailsLoaded || savingContext) return;
     const label = newLabel.trim();
     const value = newValue.trim();
-    if (label.length === 0 || value.length === 0) return;
+    if (
+      label.length === 0 ||
+      label.length > PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH ||
+      value.length === 0 ||
+      value.length > PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH
+    ) {
+      return;
+    }
     if (pinnedContext.length >= PROJECT_PINNED_CONTEXT_MAX) {
       Dialog.alert(
         gt("Too many pinned items"),
@@ -303,20 +288,35 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
     });
   };
 
-  const canAddContext =
-    canEdit &&
-    detailsLoaded &&
-    !savingContext &&
-    newLabel.trim().length > 0 &&
-    newValue.trim().length > 0 &&
-    pinnedContext.length < PROJECT_PINNED_CONTEXT_MAX;
+  const canAddContext = canAddProjectPinnedContext({
+    canEdit,
+    detailsLoaded,
+    savingContext,
+    label: newLabel,
+    value: newValue,
+    currentCount: pinnedContext.length,
+  });
 
   return (
     <>
-      <View className="flex-row items-center justify-between px-2">
-        <Text className="text-lg font-t3-semibold text-foreground" numberOfLines={1}>
-          {project.title}
-        </Text>
+      <View className="flex-row items-center justify-between gap-3 px-2">
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="min-w-0 text-lg font-t3-semibold text-foreground" numberOfLines={1}>
+            {project.title}
+          </Text>
+          {environmentLabel ? (
+            <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+              {environmentLabel}
+            </Text>
+          ) : null}
+          <Text
+            className="text-xs text-foreground-tertiary"
+            numberOfLines={1}
+            ellipsizeMode="middle"
+          >
+            {project.workspaceRoot}
+          </Text>
+        </View>
         {detailsQuery.isPending ? (
           <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
         ) : null}
@@ -397,6 +397,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
               icon={pinnedContextIcon(entry.kind)}
               label={entry.label}
               description={entry.value}
+              descriptionNumberOfLines={3}
               meta={
                 <Text textRole="footnote" className="text-foreground-tertiary">
                   {kindLabel(entry.kind)}
@@ -467,6 +468,7 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
             <AppTextInput
               accessibilityLabel={gt("Pinned context label")}
               placeholder={gt("Label")}
+              maxLength={PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH}
               value={newLabel}
               onChangeText={setNewLabel}
               editable={detailsLoaded && !savingContext}
@@ -477,6 +479,9 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
               placeholder={valuePlaceholder(newKind)}
               multiline={newKind === "note"}
               textAlignVertical={newKind === "note" ? "top" : "center"}
+              maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
+              autoCapitalize={newKind === "url" || newKind === "file" ? "none" : undefined}
+              autoCorrect={newKind === "url" || newKind === "file" ? false : undefined}
               value={newValue}
               onChangeText={setNewValue}
               editable={detailsLoaded && !savingContext}

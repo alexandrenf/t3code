@@ -370,6 +370,15 @@ it.effect(
       );
       expect(declaredFailure(nestedWorkerManaged)).toMatchObject({ code: "invalid_request" });
 
+      const standardManaged = yield* callTool(
+        server,
+        "t3_thread_launch",
+        { title: "Standard trying managed", managed: true },
+        makeScope(standardThreadId),
+      );
+      expect(declaredFailure(standardManaged)).toMatchObject({ code: "invalid_request" });
+      expect(launches).toHaveLength(3);
+
       const launchTool = server.tools.find(({ tool }) => tool.name === "t3_thread_launch")?.tool;
       const launchProps = (
         launchTool?.inputSchema as { properties?: Record<string, { description?: string }> }
@@ -443,9 +452,13 @@ it.effect(
   () => {
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     const archivedOrchestratorId = ThreadId.make("thread:orchestrator-archived");
+    const archivedStandardId = ThreadId.make("thread:standard-archived");
+    const delegatedThreadId = ThreadId.make("thread:delegated-remote");
+    const workflowThreadId = ThreadId.make("thread:workflow-step");
     const supervisedCallerId = ThreadId.make("thread:supervised-caller");
     const linkedCallerId = ThreadId.make("thread:linked-caller");
     const linkedWorkerId = ThreadId.make("thread:linked-worker");
+    const supervisedManagedWorkerId = ThreadId.make("thread:supervised-managed-worker");
     const fencedOrigin = {
       sessionId: "link-session-1",
       label: "Peer A",
@@ -458,6 +471,39 @@ it.effect(
         makeShell(archivedOrchestratorId, {
           role: "orchestrator",
           archivedAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
+        }),
+      ],
+      [
+        archivedStandardId,
+        makeShell(archivedStandardId, {
+          archivedAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
+        }),
+      ],
+      [
+        delegatedThreadId,
+        makeShell(delegatedThreadId, {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("env:remote-peer"),
+            threadId: standardThreadId,
+            title: "Remote Parent",
+          },
+        }),
+      ],
+      [
+        workflowThreadId,
+        makeShell(workflowThreadId, {
+          workflowRun: {
+            environmentId: EnvironmentId.make("env:orchestrator-mcp"),
+            runId: "wf-run-1",
+            workflow: "wf-1",
+            step: "step-1",
+          },
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: workflowThreadId,
+            workflowStep: true,
+          },
         }),
       ],
       [
@@ -699,6 +745,74 @@ it.effect(
       expect(declaredFailure(fencedCrossLinkOrchestrator)).toMatchObject({
         code: "capability_denied",
       });
+
+      // Orchestrator target is rejected for all manage actions (attach/detach/mute/unmute).
+      for (const action of ["detach", "mute", "unmute"] as const) {
+        const res = yield* callTool(
+          server,
+          "t3_thread_manage",
+          { action, threadId: orchestratorThreadId },
+          makeScope(orchestratorThreadId),
+        );
+        expect(declaredFailure(res)).toMatchObject({ code: "invalid_request" });
+      }
+
+      // Archived, delegatedFrom, and workflowRun threads cannot be attached.
+      for (const blockedTargetId of [archivedStandardId, delegatedThreadId, workflowThreadId]) {
+        const res = yield* callTool(
+          server,
+          "t3_thread_manage",
+          { action: "attach", threadId: blockedTargetId },
+          makeScope(orchestratorThreadId),
+        );
+        expect(declaredFailure(res)).toMatchObject({ code: "invalid_request" });
+      }
+
+      // Managed worker caller cannot detach, mute, unmute, or re-attach an already-managed worker.
+      for (const action of ["detach", "mute", "unmute"] as const) {
+        const res = yield* callTool(
+          server,
+          "t3_thread_manage",
+          { action, threadId: workerThreadId },
+          makeScope(workerThreadId),
+        );
+        expect(declaredFailure(res)).toMatchObject({ code: "invalid_request" });
+      }
+      const workerRebind = yield* callTool(
+        server,
+        "t3_thread_manage",
+        { action: "attach", threadId: workerThreadId, orchestratorThreadId },
+        makeScope(workerThreadId),
+      );
+      expect(declaredFailure(workerRebind)).toMatchObject({ code: "invalid_request" });
+
+      // Supervised caller cannot detach/mute/unmute a worker managed by a full-access orchestrator.
+      shells.set(
+        supervisedManagedWorkerId,
+        makeShell(supervisedManagedWorkerId, {
+          runtimeMode: "approval-required",
+          role: "worker",
+          managedByThreadId: orchestratorThreadId,
+        }),
+      );
+      for (const action of ["detach", "mute", "unmute"] as const) {
+        const res = yield* callTool(
+          server,
+          "t3_thread_manage",
+          { action, threadId: supervisedManagedWorkerId },
+          makeScope(supervisedCallerId),
+        );
+        expect(declaredFailure(res)).toMatchObject({ code: "runtime_mode_escalation_denied" });
+      }
+
+      // send_to_thread rejects freshContext: true targeting an orchestrator thread.
+      const sendFreshOrch = yield* callTool(
+        server,
+        "t3_thread_send",
+        { threadId: orchestratorThreadId, message: "Reset", freshContext: true },
+        makeScope(orchestratorThreadId),
+      );
+      expect(declaredFailure(sendFreshOrch)).toMatchObject({ code: "invalid_request" });
     }).pipe(Effect.provide(layer));
   },
 );

@@ -180,35 +180,6 @@ function isAgentBusyPromptError(error: EffectAcpErrors.AcpError): boolean {
   );
 }
 
-type AcpAppContextEntry = NonNullable<
-  ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
->[number];
-
-function formatAcpAppContextEntry(entry: AcpAppContextEntry): string {
-  const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
-  return `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`;
-}
-
-function unsentAcpAppContext(
-  appContext: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
-  seen: ReadonlyMap<string, string> | undefined,
-  isNativeSlashCommand: boolean,
-): ReadonlyArray<AcpAppContextEntry> {
-  if (isNativeSlashCommand || appContext === undefined || appContext.length === 0) return [];
-  return appContext.filter((entry) => seen?.get(entry.key) !== entry.text);
-}
-
-function mergeAcpAppContext(
-  base: ReadonlyMap<string, string> | undefined,
-  entries: ReadonlyArray<AcpAppContextEntry>,
-): ReadonlyMap<string, string> {
-  const merged = new Map(base);
-  for (const entry of entries) {
-    merged.set(entry.key, entry.text);
-  }
-  return merged;
-}
-
 function sendPromptWhenIdle<A>(
   turn: { readonly interrupted: boolean; readonly finalized: boolean },
   prompt: () => Effect.Effect<A, EffectAcpErrors.AcpError>,
@@ -10014,7 +9985,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
           const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);
-          const appContextEntries = unsentAcpAppContext(
+          const appContextEntries = ProviderAdapter.unsentProviderAppContext(
             turnInput.appContext,
             deliveredContext,
             isNativeSlashCommand,
@@ -10055,7 +10026,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             prompt.unshift(
               ...appContextEntries.map((entry) => ({
                 type: "text" as const,
-                text: formatAcpAppContextEntry(entry),
+                text: ProviderAdapter.formatProviderAppContextEntry(entry),
               })),
             );
           }
@@ -10095,7 +10066,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const commitAcpAppContext = Effect.fnUntraced(function* (input: {
           readonly context: ActiveAcpTurn;
-          readonly entries: ReadonlyArray<AcpAppContextEntry>;
+          readonly entries: ReadonlyArray<ProviderAdapter.ProviderAdapterV2AppContextEntry>;
           readonly compactionMarker: symbol | undefined;
           readonly sequence: number;
         }) {
@@ -10118,7 +10089,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const updated = new Map(current);
             updated.set(
               input.context.nativeThreadId,
-              mergeAcpAppContext(current.get(input.context.nativeThreadId), freshEntries),
+              ProviderAdapter.mergeProviderAppContext(
+                current.get(input.context.nativeThreadId),
+                freshEntries,
+              ),
             );
             return updated;
           });
@@ -10138,7 +10112,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             readonly promptParts: Effect.Success<ReturnType<typeof resolvePromptParts>> | null;
             readonly appContext?:
               | {
-                  readonly entries: ReadonlyArray<AcpAppContextEntry>;
+                  readonly entries: ReadonlyArray<ProviderAdapter.ProviderAdapterV2AppContextEntry>;
                   readonly offered: ReadonlyMap<string, string> | undefined;
                   readonly before: ReadonlyMap<string, string> | undefined;
                   readonly compactionMarker: symbol | undefined;
@@ -10559,7 +10533,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 promptParts.appContextEntries.length > 0 &&
                 (yield* Ref.get(compactionMarkers)).get(requestedSessionId) ===
                   promptParts.compactionMarker
-                  ? mergeAcpAppContext(
+                  ? ProviderAdapter.mergeProviderAppContext(
                       (yield* Ref.get(deliveredAppContext)).get(requestedSessionId),
                       promptParts.appContextEntries,
                     )
@@ -10874,7 +10848,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const seenAppContext =
                     context.appContextOffered ??
                     (yield* Ref.get(deliveredAppContext)).get(context.nativeThreadId);
-                  const appContextEntries = unsentAcpAppContext(
+                  const appContextEntries = ProviderAdapter.unsentProviderAppContext(
                     turnInput.appContext,
                     seenAppContext,
                     isNativeSlashCommand,
@@ -10883,7 +10857,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const appContextOffered =
                     appContextEntries.length === 0
                       ? undefined
-                      : mergeAcpAppContext(seenAppContext, appContextEntries);
+                      : ProviderAdapter.mergeProviderAppContext(seenAppContext, appContextEntries);
                   const steerAppContext =
                     appContextOffered === undefined
                       ? undefined
@@ -10900,7 +10874,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const steerPrompt: Array<EffectAcpSchema.ContentBlock> = [
                     ...appContextEntries.map((entry) => ({
                       type: "text" as const,
-                      text: formatAcpAppContextEntry(entry),
+                      text: ProviderAdapter.formatProviderAppContextEntry(entry),
                     })),
                     { type: "text", text },
                     ...attachmentBlocks,
@@ -11306,17 +11280,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const seenAppContext =
                 context.appContextOffered ??
                 (yield* Ref.get(deliveredAppContext)).get(context.nativeThreadId);
-              const appContextEntries = unsentAcpAppContext(
+              const appContextEntries = ProviderAdapter.unsentProviderAppContext(
                 turnInput.appContext,
                 seenAppContext,
                 isNativeSlashCommand,
               );
-              const steerText =
-                appContextEntries.length === 0
-                  ? text
-                  : text.length > 0
-                    ? `${appContextEntries.map(formatAcpAppContextEntry).join("\n")}\n\n${text}`
-                    : appContextEntries.map(formatAcpAppContextEntry).join("\n");
+              const steerText = ProviderAdapter.prependProviderAppContext(appContextEntries, text);
               const appContextSequence =
                 appContextEntries.length === 0 ? 0 : ++context.appContextSequence;
               const steerId = yield* steering.send(
@@ -11351,7 +11320,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 !context.interrupted &&
                 (yield* Ref.get(compactionMarkers)).get(context.nativeThreadId) === compactionMarker
               ) {
-                context.appContextOffered = mergeAcpAppContext(
+                context.appContextOffered = ProviderAdapter.mergeProviderAppContext(
                   context.appContextOffered ??
                     (yield* Ref.get(deliveredAppContext)).get(context.nativeThreadId),
                   appContextEntries,

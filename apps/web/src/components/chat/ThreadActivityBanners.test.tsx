@@ -81,4 +81,61 @@ describe("childInputNowItem", () => {
       })?.waitingLabel,
     ).toBe("Subagent waiting");
   });
+
+  it("uses Threads waiting when mixed child thread kinds are waiting simultaneously", () => {
+    const worker = makeThreadFixture({
+      id: ThreadId.make("worker-mix"),
+      environmentId: envId,
+      title: "Worker Mix",
+      managedByThreadId: orchestratorId,
+      hasPendingUserInput: true,
+    });
+    const sideChat = makeThreadFixture({
+      id: ThreadId.make("side-mix"),
+      environmentId: envId,
+      title: "Side Mix",
+      lineage: {
+        parentThreadId: parentId,
+        relationshipToParent: "fork",
+        rootThreadId: parentId,
+        sideChat: true,
+      },
+      hasPendingUserInput: true,
+    });
+    const subagent = makeThreadFixture({
+      id: ThreadId.make("sub-mix"),
+      environmentId: envId,
+      title: "Subagent Mix",
+      lineage: {
+        parentThreadId: parentId,
+        relationshipToParent: "subagent",
+        rootThreadId: parentId,
+      },
+      hasPendingApprovals: true,
+    });
+
+    expect(
+      childInputNowItem({
+        childThreadInputs: [worker, sideChat],
+        parentAwaitingUser: false,
+        onOpenThread: vi.fn(),
+      })?.waitingLabel,
+    ).toBe("Threads waiting");
+
+    expect(
+      childInputNowItem({
+        childThreadInputs: [worker, subagent],
+        parentAwaitingUser: false,
+        onOpenThread: vi.fn(),
+      })?.waitingLabel,
+    ).toBe("Threads waiting");
+
+    expect(
+      childInputNowItem({
+        childThreadInputs: [sideChat, subagent],
+        parentAwaitingUser: false,
+        onOpenThread: vi.fn(),
+      })?.waitingLabel,
+    ).toBe("Threads waiting");
+  });
 });

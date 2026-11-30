@@ -5,6 +5,9 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
+  PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH,
+  PROJECT_PINNED_CONTEXT_MAX,
+  PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH,
   ProjectId,
   RunId,
   RuntimeRequestId,
@@ -89,6 +92,9 @@ vi.mock("../../state/entities", () => ({
   useServerConfigs: () => new Map(),
   useThreadShell: () => null,
 }));
+vi.mock("../../state/presentation", () => ({
+  useEnvironmentPresentation: () => ({ isReady: true, presentation: null }),
+}));
 vi.mock("../../state/projects", () => ({
   projectEnvironment: { details: () => null, update: {} },
 }));
@@ -129,6 +135,11 @@ import { questionAttachmentDraftKey } from "../../state/question-attachments";
 import { createThreadListEnvironmentsAtom } from "../../state/thread-list-environments";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { isWorkspaceOverlayRoute } from "../layout/workspace-overlay-routes";
+import {
+  canAddProjectPinnedContext,
+  resolveProjectOverviewInstructionsMembers,
+  resolveSettingsProjectInstructionsTarget,
+} from "../settings/projectInstructions.logic";
 import { resolveProjectInstructionsEditorState } from "../settings/SettingsProjectInstructionsRouteScreen";
 import { collectChildUserInputAttachments } from "./ChildThreadApprovals";
 import {
@@ -594,11 +605,12 @@ describe("Project Orchestrator capability, Android symbols, and overlay regressi
         [envB, makeConfig(false)],
       ]),
     );
-    const environments = createThreadListEnvironmentsAtom(configs, Atom.make([envA, envB]));
+    const environments = createThreadListEnvironmentsAtom(configs, Atom.make([envA]));
     const registry = AtomRegistry.make();
     registry.mount(environments);
     try {
       expect([...registry.get(environments).projectOrchestrationEnvironmentIds]).toEqual([envA]);
+      expect([...registry.get(environments).connectedEnvironmentIds]).toEqual([envA]);
 
       registry.set(
         configs,
@@ -611,9 +623,80 @@ describe("Project Orchestrator capability, Android symbols, and overlay regressi
         envA,
         envB,
       ]);
+      expect([...registry.get(environments).connectedEnvironmentIds]).toEqual([envA]);
     } finally {
       registry.dispose();
     }
+  });
+
+  it("prefers connected and operable checkouts in resolveOrchestratorInitProject", () => {
+    const envDisconnected = EnvironmentId.make("env-disconnected");
+    const envReadOnly = EnvironmentId.make("env-readonly");
+    const envReady = EnvironmentId.make("env-ready");
+    const projectDisconnected = makeProject({
+      environmentId: envDisconnected,
+      id: ProjectId.make("proj-disconnected"),
+    });
+    const projectReadOnly = makeProject({
+      environmentId: envReadOnly,
+      id: ProjectId.make("proj-readonly"),
+    });
+    const projectReady = makeProject({
+      environmentId: envReady,
+      id: ProjectId.make("proj-ready"),
+    });
+    const projectByKey = new Map<string, EnvironmentProject>([
+      [`${envDisconnected}:${projectDisconnected.id}`, projectDisconnected],
+      [`${envReadOnly}:${projectReadOnly.id}`, projectReadOnly],
+      [`${envReady}:${projectReady.id}`, projectReady],
+    ]);
+    const capableIds = new Set([envDisconnected, envReadOnly, envReady]);
+
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [
+          { environmentId: envDisconnected, projectId: projectDisconnected.id },
+          { environmentId: envReadOnly, projectId: projectReadOnly.id },
+          { environmentId: envReady, projectId: projectReady.id },
+        ],
+        projectByKey,
+        threads: [],
+        projectOrchestrationEnvironmentIds: capableIds,
+        connectedEnvironmentIds: new Set([envReadOnly, envReady]),
+        operableEnvironmentIds: new Set([envDisconnected, envReady]),
+      }),
+    ).toBe(projectReady);
+
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [
+          { environmentId: envDisconnected, projectId: projectDisconnected.id },
+          { environmentId: envReadOnly, projectId: projectReadOnly.id },
+        ],
+        projectByKey,
+        threads: [],
+        projectOrchestrationEnvironmentIds: capableIds,
+        connectedEnvironmentIds: new Set([envReadOnly]),
+        operableEnvironmentIds: new Set([envDisconnected]),
+      }),
+    ).toBe(projectReadOnly);
+
+    expect(
+      resolveOrchestratorInitProject({
+        searchQuery: "",
+        projectRefs: [
+          { environmentId: envReadOnly, projectId: projectReadOnly.id },
+          { environmentId: envDisconnected, projectId: projectDisconnected.id },
+        ],
+        projectByKey,
+        threads: [],
+        projectOrchestrationEnvironmentIds: capableIds,
+        connectedEnvironmentIds: new Set(),
+        operableEnvironmentIds: new Set([envDisconnected]),
+      }),
+    ).toBe(projectDisconnected);
   });
 
   it("gates resolveOrchestratorInitProject on !isScratch, capability across members, and existing orchestrators", () => {
@@ -810,6 +893,168 @@ describe("SettingsProjectInstructions editor state guards", () => {
     expect(afterRefresh.activeDraft).toBeNull();
     expect(afterRefresh.displayedInstructions).toBe("new");
     expect(afterRefresh.instructionsDirty).toBe(false);
+  });
+
+  it("lists all non-scratch orchestration-capable checkouts in project overview", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const envLegacy = EnvironmentId.make("env-legacy");
+    const checkoutA = makeProject({ environmentId: envA, id: ProjectId.make("proj-a") });
+    const checkoutB = makeProject({ environmentId: envB, id: ProjectId.make("proj-b") });
+    const scratch = makeProject({
+      environmentId: envA,
+      id: ProjectId.make("proj-scratch"),
+      isScratch: true,
+    });
+    const legacy = makeProject({ environmentId: envLegacy, id: ProjectId.make("proj-legacy") });
+
+    const targets = [
+      {
+        environmentId: envA,
+        serverConfig: { environment: { capabilities: { projectOrchestration: true } } },
+      },
+      {
+        environmentId: envB,
+        serverConfig: { environment: { capabilities: { projectOrchestration: true } } },
+      },
+      {
+        environmentId: envLegacy,
+        serverConfig: { environment: { capabilities: { projectOrchestration: false } } },
+      },
+    ];
+
+    expect(
+      resolveProjectOverviewInstructionsMembers({
+        members: [checkoutA, scratch, legacy, checkoutB],
+        connectedTargets: targets,
+      }),
+    ).toEqual([checkoutA, checkoutB]);
+  });
+
+  it("never falls back to another project when explicit route params are missing, and gates omitted fallback", () => {
+    const envLegacy = EnvironmentId.make("env-legacy");
+    const envCapable = EnvironmentId.make("env-capable");
+    const legacyMember = makeProject({
+      environmentId: envLegacy,
+      id: ProjectId.make("proj-legacy"),
+    });
+    const scratchMember = makeProject({
+      environmentId: envCapable,
+      id: ProjectId.make("proj-scratch"),
+      isScratch: true,
+    });
+    const capableMember = makeProject({
+      environmentId: envCapable,
+      id: ProjectId.make("proj-capable"),
+    });
+    const groups = [
+      {
+        key: "group-1",
+        members: [
+          { project: legacyMember },
+          { project: scratchMember },
+          { project: capableMember },
+        ],
+      },
+    ] as never;
+    const selectedTargets = [
+      {
+        environmentId: envLegacy,
+        serverConfig: { environment: { capabilities: { projectOrchestration: false } } },
+      },
+      {
+        environmentId: envCapable,
+        serverConfig: { environment: { capabilities: { projectOrchestration: true } } },
+      },
+    ];
+
+    expect(
+      resolveSettingsProjectInstructionsTarget({
+        routeParams: { environmentId: String(envCapable), projectId: "missing-proj" },
+        routeProject: null,
+        projectGroups: groups,
+        selectedProjectKey: "group-1",
+        selectedTargets,
+      }),
+    ).toEqual({ kind: "missing-route-project" });
+
+    expect(
+      resolveSettingsProjectInstructionsTarget({
+        routeParams: { environmentId: String(envCapable), projectId: String(capableMember.id) },
+        routeProject: capableMember,
+        projectGroups: groups,
+        selectedProjectKey: "group-1",
+        selectedTargets,
+      }),
+    ).toEqual({ kind: "ready", project: capableMember });
+
+    expect(
+      resolveSettingsProjectInstructionsTarget({
+        routeParams: undefined,
+        routeProject: null,
+        projectGroups: groups,
+        selectedProjectKey: "group-1",
+        selectedTargets,
+      }),
+    ).toEqual({ kind: "ready", project: capableMember });
+
+    expect(
+      resolveSettingsProjectInstructionsTarget({
+        routeParams: undefined,
+        routeProject: null,
+        projectGroups: [
+          {
+            key: "group-scratch-only",
+            members: [{ project: legacyMember }, { project: scratchMember }],
+          },
+        ] as never,
+        selectedProjectKey: "group-scratch-only",
+        selectedTargets,
+      }),
+    ).toEqual({ kind: "no-project" });
+  });
+
+  it("enforces pinned context label and value max lengths in canAddProjectPinnedContext", () => {
+    const base = {
+      canEdit: true,
+      detailsLoaded: true,
+      savingContext: false,
+      label: "Spec",
+      value: "docs/spec.md",
+      currentCount: 0,
+    };
+
+    expect(canAddProjectPinnedContext(base)).toBe(true);
+    expect(
+      canAddProjectPinnedContext({
+        ...base,
+        label: "a".repeat(PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH),
+      }),
+    ).toBe(true);
+    expect(
+      canAddProjectPinnedContext({
+        ...base,
+        label: "a".repeat(PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH + 1),
+      }),
+    ).toBe(false);
+    expect(
+      canAddProjectPinnedContext({
+        ...base,
+        value: "x".repeat(PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH),
+      }),
+    ).toBe(true);
+    expect(
+      canAddProjectPinnedContext({
+        ...base,
+        value: "x".repeat(PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH + 1),
+      }),
+    ).toBe(false);
+    expect(
+      canAddProjectPinnedContext({
+        ...base,
+        currentCount: PROJECT_PINNED_CONTEXT_MAX,
+      }),
+    ).toBe(false);
   });
 });
 

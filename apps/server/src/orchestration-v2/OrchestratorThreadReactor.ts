@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -21,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -58,6 +60,31 @@ interface PendingMilestone {
   readonly outcome: OrchestrationV2Notification["outcome"];
   readonly line: string;
   readonly summaryFragment: string;
+  readonly prStateKey?: string;
+}
+
+function evaluateBreaker(
+  existing: ProjectOrchestratorLedger.ProjectOrchestratorLedgerEntry | null,
+  maxConsecutiveAutoTurns: number,
+): { readonly allowed: boolean; readonly justTripped: boolean } {
+  const maxTurns = Math.max(1, maxConsecutiveAutoTurns);
+  if (existing !== null && existing.breakerTrippedAt !== null) {
+    return { allowed: false, justTripped: false };
+  }
+  const nextTurns = (existing?.consecutiveAutoTurns ?? 0) + 1;
+  if (nextTurns > maxTurns) {
+    return { allowed: false, justTripped: true };
+  }
+  return { allowed: true, justTripped: false };
+}
+
+function isTopologyEvent(event: OrchestrationV2DomainEvent): boolean {
+  return (
+    event.type === "thread.created" ||
+    event.type === "thread.metadata-updated" ||
+    event.type === "thread.deleted" ||
+    event.type === "thread.archived"
+  );
 }
 
 function hashKey(input: string): string {
@@ -308,10 +335,20 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
     }
 
     const allowedMilestones: Array<PendingMilestone> = [];
+    const allowedCommits: Array<{
+      readonly workerThreadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly sequence: number;
+    }> = [];
     const justTrippedWorkers: Array<{
       readonly workerThreadId: ThreadId;
       readonly workerLabel: string;
       readonly milestoneKey: string;
+    }> = [];
+    const trippedCommits: Array<{
+      readonly workerThreadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly sequence: number;
     }> = [];
 
     for (const workerThreadId of workerOrder) {
@@ -328,23 +365,18 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       const latestRunId =
         items.reduce<RunId | null>((latest, item) => item.runId ?? latest, null) ?? null;
       const maxSequence = items.reduce((max, item) => Math.max(max, item.sequence), 0);
-      const decision = yield* ledger.recordAutoWake({
-        orchestratorThreadId,
-        workerThreadId,
-        runId: latestRunId,
-        sequence: maxSequence,
-        now,
-        maxConsecutiveAutoTurns,
-      });
-      if (decision.allowed) {
+      const eligibility = evaluateBreaker(existingEntry, maxConsecutiveAutoTurns);
+      if (eligibility.allowed) {
         allowedMilestones.push(...items);
-      } else if (decision.justTripped) {
+        allowedCommits.push({ workerThreadId, runId: latestRunId, sequence: maxSequence });
+      } else if (eligibility.justTripped) {
         const worker = activeWorkers.get(workerThreadId)!;
         justTrippedWorkers.push({
           workerThreadId,
           workerLabel: workerLabelOf(worker),
           milestoneKey: items[items.length - 1]!.key,
         });
+        trippedCommits.push({ workerThreadId, runId: latestRunId, sequence: maxSequence });
       }
     }
 
@@ -379,35 +411,67 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         allowedMilestones.length === 1
           ? "Managed worker milestone update:"
           : `Coalesced managed worker milestone updates (${allowedMilestones.length}):`;
-      yield* engine.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(
-          `server:orchestrator-worker-wake:${orchestratorThreadId}:${batchHash}`,
-        ),
-        threadId: orchestratorThreadId,
-        messageId: MessageId.make(
-          `message:orchestrator-worker-wake:${orchestratorThreadId}:${batchHash}`,
-        ),
-        text: `${header}\n${lines}\n\nInspect the relevant worker thread(s) and decide the next step.`,
-        notification: {
-          source: {
-            kind: "project_worker",
-            projectId: orchestrator.projectId,
-            workerThreadIds,
-            eventKind,
+      yield* engine
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(
+            `server:orchestrator-worker-wake:${orchestratorThreadId}:${batchHash}`,
+          ),
+          threadId: orchestratorThreadId,
+          messageId: MessageId.make(
+            `message:orchestrator-worker-wake:${orchestratorThreadId}:${batchHash}`,
+          ),
+          text: `${header}\n${lines}\n\nInspect the relevant worker thread(s) and decide the next step.`,
+          notification: {
+            source: {
+              kind: "project_worker",
+              projectId: orchestrator.projectId,
+              workerThreadIds,
+              eventKind,
+            },
+            outcome,
+            summary,
           },
-          outcome,
-          summary,
-        },
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
-      });
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              for (const item of allowedMilestones) {
+                if (item.prStateKey !== undefined) {
+                  notablePrStates.delete(item.prStateKey);
+                }
+              }
+            }),
+          ),
+        );
+      for (const commit of allowedCommits) {
+        yield* ledger.recordAutoWake({
+          orchestratorThreadId,
+          workerThreadId: commit.workerThreadId,
+          runId: commit.runId,
+          sequence: commit.sequence,
+          now,
+          maxConsecutiveAutoTurns,
+        });
+      }
     }
 
     if (justTrippedWorkers.length > 0) {
       yield* dispatchBreakerTrippedNotice(orchestrator, justTrippedWorkers);
+      for (const commit of trippedCommits) {
+        yield* ledger.recordAutoWake({
+          orchestratorThreadId,
+          workerThreadId: commit.workerThreadId,
+          runId: commit.runId,
+          sequence: commit.sequence,
+          now,
+          maxConsecutiveAutoTurns,
+        });
+      }
     }
   });
 
@@ -505,8 +569,8 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       const messageId = MessageId.make(`message:orchestrator-worker-request:${key}`);
       const existingMessages = yield* projections
         .getMessagesById(orchestrator.id, [messageId])
-        .pipe(Effect.orElseSucceed(() => []));
-      if (existingMessages.length > 0) {
+        .pipe(Effect.orElseSucceed(() => new Map<MessageId, unknown>()));
+      if (existingMessages.has(messageId)) {
         wokenRequestKeys.set(key, {
           orchestratorThreadId: orchestrator.id,
           workerThreadId: worker.id,
@@ -516,20 +580,10 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
 
       const isQuestion = request.kind === "user_input";
       const label = workerLabelOf(worker);
-      const decision = yield* ledger.recordAutoWake({
-        orchestratorThreadId: orchestrator.id,
-        workerThreadId: worker.id,
-        runId: null,
-        sequence,
-        now,
-        maxConsecutiveAutoTurns,
-      });
-      wokenRequestKeys.set(key, {
-        orchestratorThreadId: orchestrator.id,
-        workerThreadId: worker.id,
-      });
-      if (!decision.allowed) {
-        if (decision.justTripped) {
+      const existingEntry = yield* ledger.getEntry(orchestrator.id, worker.id);
+      const eligibility = evaluateBreaker(existingEntry, maxConsecutiveAutoTurns);
+      if (!eligibility.allowed) {
+        if (eligibility.justTripped) {
           yield* dispatchBreakerTrippedNotice(orchestrator, [
             {
               workerThreadId: worker.id,
@@ -537,7 +591,19 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
               milestoneKey: `request:${request.id}`,
             },
           ]);
+          yield* ledger.recordAutoWake({
+            orchestratorThreadId: orchestrator.id,
+            workerThreadId: worker.id,
+            runId: null,
+            sequence,
+            now,
+            maxConsecutiveAutoTurns,
+          });
         }
+        wokenRequestKeys.set(key, {
+          orchestratorThreadId: orchestrator.id,
+          workerThreadId: worker.id,
+        });
         return;
       }
       const text = isQuestion
@@ -566,6 +632,18 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         createdBy: "agent",
         creationSource: "server",
       });
+      yield* ledger.recordAutoWake({
+        orchestratorThreadId: orchestrator.id,
+        workerThreadId: worker.id,
+        runId: null,
+        sequence,
+        now,
+        maxConsecutiveAutoTurns,
+      });
+      wokenRequestKeys.set(key, {
+        orchestratorThreadId: orchestrator.id,
+        workerThreadId: worker.id,
+      });
     },
   );
 
@@ -590,6 +668,12 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
   const handleLocked = Effect.fnUntraced(
     function* (event: OrchestrationV2DomainEvent, sequence: number) {
       switch (event.type) {
+        case "thread.created": {
+          if (event.payload.managedByThreadId != null && event.payload.role !== "orchestrator") {
+            workerToOrchestrator.set(event.threadId, event.payload.managedByThreadId);
+          }
+          return;
+        }
         case "thread.metadata-updated": {
           if (event.payload.managedByThreadId == null) {
             const affected = yield* findOrchestratorsForWorker(event.threadId);
@@ -622,6 +706,31 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           workerToOrchestrator.set(event.threadId, nextOrchestratorId);
           return;
         }
+        case "thread.archived": {
+          const thread = yield* projections.findThread(event.threadId);
+          const affected = new Set(yield* findOrchestratorsForWorker(event.threadId));
+          if (thread?.managedByThreadId != null) {
+            affected.add(thread.managedByThreadId);
+          }
+          pendingByOrchestrator.delete(event.threadId);
+          for (const orchId of affected) {
+            removePendingMilestonesForWorker(orchId, event.threadId);
+          }
+          removeWokenRequests(
+            (entry) =>
+              entry.orchestratorThreadId === event.threadId ||
+              entry.workerThreadId === event.threadId,
+          );
+          workerToOrchestrator.delete(event.threadId);
+          for (const [workerId, orchId] of workerToOrchestrator.entries()) {
+            if (orchId === event.threadId) {
+              workerToOrchestrator.delete(workerId);
+              pruneNotablePrStates(workerId);
+            }
+          }
+          pruneNotablePrStates(event.threadId);
+          return;
+        }
         case "thread.deleted": {
           const affected = yield* findOrchestratorsForWorker(event.threadId);
           yield* ledger.clearWorker(event.threadId);
@@ -639,6 +748,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           for (const [workerId, orchId] of workerToOrchestrator.entries()) {
             if (orchId === event.threadId) {
               workerToOrchestrator.delete(workerId);
+              pruneNotablePrStates(workerId);
             }
           }
           pruneNotablePrStates(event.threadId);
@@ -791,6 +901,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
               outcome: notable === "checks_failing" ? "failed" : "completed",
               line: `Worker "${label}" (${worker.id}): ${detail} (${link.url}).`,
               summaryFragment: `Worker "${label}": ${detail}`,
+              prStateKey: stateKey,
             });
           }
           return;
@@ -811,15 +922,12 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       ),
   );
 
-  const lockKeysOf = Effect.fnUntraced(function* (
-    event: OrchestrationV2DomainEvent,
-  ): Effect.fn.Return<ReadonlyArray<ThreadId>, unknown, never> {
+  const lockKeysOf = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
     switch (event.type) {
       case "thread.created": {
-        if (event.payload.managedByThreadId != null && event.payload.role !== "orchestrator") {
-          workerToOrchestrator.set(event.threadId, event.payload.managedByThreadId);
-        }
-        return [];
+        return event.payload.managedByThreadId != null && event.payload.role !== "orchestrator"
+          ? [event.payload.managedByThreadId]
+          : [];
       }
       case "thread.metadata-updated": {
         if (event.payload.managedByThreadId === undefined) {
@@ -837,11 +945,13 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         const nextOrchestratorId = event.payload.managedByThreadId;
         const stale = affected.filter((id) => id !== nextOrchestratorId);
         if (stale.length === 0) {
-          workerToOrchestrator.set(event.threadId, nextOrchestratorId);
-          return [];
+          return workerToOrchestrator.get(event.threadId) === nextOrchestratorId
+            ? []
+            : [nextOrchestratorId];
         }
         return [...stale, nextOrchestratorId];
       }
+      case "thread.archived":
       case "thread.deleted": {
         const thread = yield* projections.findThread(event.threadId);
         const affected = yield* findOrchestratorsForWorker(event.threadId);
@@ -934,47 +1044,209 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       ),
   );
 
+  const reconcileStartup = Effect.fn("OrchestratorThreadReactor.reconcileStartup")(function* () {
+    const workers = yield* projections.listActiveManagedWorkers().pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("listing managed workers during orchestrator startup failed", {
+          cause,
+        }).pipe(Effect.as([] as ReadonlyArray<OrchestrationV2AppThread>)),
+      ),
+    );
+    for (const candidate of workers) {
+      if (!isActiveManagedWorker(candidate)) continue;
+      const orchestratorThreadId = candidate.managedByThreadId;
+      yield* orchestratorLock
+        .withLock(
+          orchestratorThreadId,
+          Effect.gen(function* () {
+            const worker = yield* projections.findThread(candidate.id);
+            if (
+              !isActiveManagedWorker(worker) ||
+              worker.managedByThreadId !== orchestratorThreadId
+            ) {
+              return;
+            }
+            const orchestrator = yield* projections.findThread(orchestratorThreadId);
+            if (!isActiveOrchestrator(orchestrator)) return;
+
+            workerToOrchestrator.set(worker.id, orchestratorThreadId);
+            const records = yield* projections.getThreadRecords(worker.id, [
+              "runs",
+              "runtimeRequests",
+            ]);
+            const now = yield* DateTime.now;
+
+            for (const request of records.runtimeRequests) {
+              if (request.status !== "pending") continue;
+              const isQuestion = request.kind === "user_input";
+              const isApproval = APPROVAL_REQUEST_KINDS.has(
+                request.kind as
+                  | "command"
+                  | "file-read"
+                  | "file-change"
+                  | "mcp-elicitation"
+                  | "permission",
+              );
+              if (!isQuestion && !isApproval) continue;
+              yield* wakeForRuntimeRequest(orchestrator, worker, request, 0, now).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("reconciling pending worker runtime request failed", {
+                    orchestratorThreadId,
+                    workerThreadId: worker.id,
+                    requestId: request.id,
+                    cause,
+                  }),
+                ),
+              );
+            }
+
+            const latestTerminalRun = records.runs
+              .filter((run) =>
+                TERMINAL_RUN_STATUSES.has(run.status as "completed" | "failed" | "interrupted"),
+              )
+              .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+            if (latestTerminalRun === undefined) return;
+
+            const runAt = latestTerminalRun.completedAt ?? latestTerminalRun.requestedAt;
+            if (DateTime.toEpochMillis(runAt) < DateTime.toEpochMillis(orchestrator.createdAt)) {
+              return;
+            }
+
+            const runMessage = yield* projections
+              .getRunMessage(worker.id, latestTerminalRun.id)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (runMessage !== undefined && idleCompactionOf(runMessage) !== undefined) return;
+            if (
+              runMessage?.creationSource === "server" &&
+              runMessage.notification?.source.kind === "system" &&
+              runMessage.text.trim() === ""
+            ) {
+              return;
+            }
+
+            const existingEntry = yield* ledger.getEntry(orchestratorThreadId, worker.id);
+            if (existingEntry?.lastWokenRunId === latestTerminalRun.id) {
+              return;
+            }
+
+            const singleRunKey = `run:${latestTerminalRun.id}`;
+            const singleRunBatchHash = hashKey(`${orchestratorThreadId}:${singleRunKey}`);
+            const singleRunMessageId = MessageId.make(
+              `message:orchestrator-worker-wake:${orchestratorThreadId}:${singleRunBatchHash}`,
+            );
+            const existingWakeMessages = yield* projections
+              .getMessagesById(orchestratorThreadId, [singleRunMessageId])
+              .pipe(Effect.orElseSucceed(() => new Map<MessageId, unknown>()));
+            if (existingWakeMessages.has(singleRunMessageId)) {
+              return;
+            }
+
+            const label = workerLabelOf(worker);
+            const status = latestTerminalRun.status;
+            const outcome: OrchestrationV2Notification["outcome"] =
+              status === "completed" ? "completed" : status === "failed" ? "failed" : "cancelled";
+            yield* enqueueCoalescedMilestone(orchestratorThreadId, {
+              key: singleRunKey,
+              projectId: worker.projectId,
+              workerThreadId: worker.id,
+              workerTitle: label,
+              eventKind: "run_terminal",
+              runId: latestTerminalRun.id,
+              sequence: 0,
+              outcome,
+              line: `Worker "${label}" (${worker.id}) run ${latestTerminalRun.id} ${status}.`,
+              summaryFragment: `Worker "${label}" ${status}`,
+            });
+          }),
+        )
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("reconciling managed worker during orchestrator startup failed", {
+              orchestratorThreadId,
+              workerThreadId: candidate.id,
+              cause,
+            }),
+          ),
+        );
+    }
+  });
+
   const start: OrchestratorThreadReactor["Service"]["start"] = Effect.fn(
     "OrchestratorThreadReactor.start",
   )(function* () {
     const streamFibers = yield* FiberSet.make<void, never>();
-    const liveEvents = yield* engine
+    const retrySchedule = Schedule.exponential(Duration.millis(250)).pipe(
+      Schedule.modifyDelay(({ duration }) =>
+        Effect.succeed(Duration.min(duration, Duration.seconds(5))),
+      ),
+    );
+
+    const processStoredEvent = (stored: {
+      readonly event: OrchestrationV2DomainEvent;
+      readonly sequence: number;
+    }) =>
+      lockKeysOf(stored.event).pipe(
+        Effect.flatMap((keys) => {
+          if (keys.length === 0) return Effect.void;
+          const runLocked = withLocks(keys, handleLocked(stored.event, stored.sequence));
+          // Topology changes act as ordering barriers on the stream fiber so subsequent events
+          // cannot overtake rebind, detach, archive, or delete cleanup.
+          if (isTopologyEvent(stored.event)) {
+            return runLocked;
+          }
+          return FiberSet.run(streamFibers, runLocked, {
+            startImmediately: true,
+          }).pipe(Effect.asVoid);
+        }),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("resolving orchestrator lock key failed", {
+            eventType: stored.event.type,
+            threadId: stored.event.threadId,
+            cause,
+          }),
+        ),
+      );
+
+    let pendingInitialStream = yield* engine
       .openLiveStoredEvents()
       .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("opening orchestrator live event stream failed", { cause }).pipe(
-            Effect.as(Stream.empty),
+        Effect.catch((error) =>
+          Effect.logWarning("opening orchestrator live event stream failed", { error }).pipe(
+            Effect.as(undefined),
           ),
         ),
       );
+    let reconnectAttempt = 0;
+
     yield* forkParked(
-      Stream.runForEach(liveEvents, (stored) =>
-        lockKeysOf(stored.event).pipe(
-          Effect.flatMap((keys) =>
-            keys.length === 0
-              ? Effect.void
-              : FiberSet.run(
-                  streamFibers,
-                  withLocks(keys, handleLocked(stored.event, stored.sequence)),
-                  {
-                    startImmediately: true,
-                  },
-                ).pipe(Effect.asVoid),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("resolving orchestrator lock key failed", {
-              eventType: stored.event.type,
-              threadId: stored.event.threadId,
-              cause,
-            }),
-          ),
+      Effect.suspend(() => {
+        const initial = pendingInitialStream;
+        pendingInitialStream = undefined;
+        const isReconnect = reconnectAttempt > 0;
+        reconnectAttempt += 1;
+        return Effect.gen(function* () {
+          const liveEvents = initial ?? (yield* engine.openLiveStoredEvents());
+          if (isReconnect) {
+            yield* reconcileStartup();
+          }
+          yield* Stream.runForEach(liveEvents, processStoredEvent);
+        });
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("orchestrator thread reactor event stream failed; retrying", {
+            error,
+          }),
         ),
-      ).pipe(
+        Effect.retry(retrySchedule),
         Effect.catchCause((cause) =>
-          Effect.logWarning("orchestrator thread reactor event stream failed", { cause }),
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logWarning("orchestrator thread reactor event stream stopped", { cause }),
         ),
       ),
     );
+
+    yield* reconcileStartup();
   });
 
   return OrchestratorThreadReactor.of({ start, handle });

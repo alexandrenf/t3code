@@ -1,6 +1,7 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import "~/index.css";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const persisted = vi.hoisted(() => ({ title: "" }));
 const openMenu = vi.hoisted(() => vi.fn());
@@ -102,4 +103,62 @@ it("keeps the Escape that cancels a rename from also reaching window shortcuts",
   await expect.element(input).not.toBeInTheDocument();
   expect(persisted.title).toBe("New thread");
   expect(windowEscapes).toEqual([true]);
+});
+
+it("keeps managed-worker pill compact so Mute and Detach are not clipped at 375px", async () => {
+  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(375, 667);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+  };
+
+  const envId = EnvironmentId.make("environment");
+  await using screen = await render(
+    <header className="flex w-full items-center overflow-hidden px-3">
+      <ChatHeader
+        activeThreadEnvironmentId={envId}
+        activeThreadId={ThreadId.make("worker-1")}
+        activeThreadTitle="Implement multi-checkout project orchestrator synchronization"
+        activeThreadManagedByThreadId={ThreadId.make("orch-1")}
+        activeThreadOrchestratorMuted={false}
+        isServerThread
+        activeProject={{
+          environmentId: envId,
+          id: ProjectId.make("proj-1"),
+          title: "t3code-monorepo",
+          workspaceRoot: "/projects/t3code-monorepo",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          scripts: [],
+        }}
+        parentThreadLink={null}
+        onOpenThread={() => {}}
+        rightPanelOpen={false}
+        onNewThreadInProject={() => {}}
+      />
+    </header>,
+  );
+
+  const pill = screen.getByTestId("chat-header-managed-worker-pill");
+  const muteButton = screen.getByRole("button", { name: "Mute orchestrator updates" });
+  const detachButton = screen.getByRole("button", { name: "Detach from Orchestrator" });
+
+  await expect.element(pill).toBeVisible();
+  await expect.element(muteButton).toBeVisible();
+  await expect.element(detachButton).toBeVisible();
+
+  // At 375px (< sm), the compact "Orchestrator" label is shown instead of "Managed by Orchestrator".
+  const compactLabel = pill.getByText("Orchestrator", { exact: true });
+  const fullLabel = pill.getByText("Managed by Orchestrator", { exact: true });
+  await expect.element(compactLabel).toBeVisible();
+  await expect.element(fullLabel).not.toBeVisible();
+
+  const headerRect = screen.getByRole("banner").element().getBoundingClientRect();
+  const muteRect = muteButton.element().getBoundingClientRect();
+  const detachRect = detachButton.element().getBoundingClientRect();
+
+  expect(muteRect.right).toBeLessThanOrEqual(headerRect.right + 1);
+  expect(detachRect.right).toBeLessThanOrEqual(headerRect.right + 1);
 });

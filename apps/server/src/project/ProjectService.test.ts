@@ -7,11 +7,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  EventId,
   type Project,
   ProjectId,
   type ProjectTrackedFolder,
   ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1232,4 +1235,110 @@ it.effect("rejects an update that waited on the lock while its project was delet
       "Update race",
     );
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect(
+  "validates orchestratorThreadId on ProjectService.update against active orchestrator threads in the same project",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.make;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = DateTime.makeUnsafe("2026-11-30T12:00:00.000Z");
+
+      const projectId = ProjectId.make("project:orch-validate");
+      const otherProjectId = ProjectId.make("project:orch-validate-other");
+      yield* service.create({
+        commandId: CommandId.make("command:orch-validate:create-1"),
+        projectId,
+        title: "Orch Validate",
+        workspaceRoot: "/work/orch-validate",
+      });
+      yield* service.create({
+        commandId: CommandId.make("command:orch-validate:create-2"),
+        projectId: otherProjectId,
+        title: "Orch Validate Other",
+        workspaceRoot: "/work/orch-validate-other",
+      });
+
+      const applyThread = (input: {
+        readonly id: ThreadId;
+        readonly projectId: ProjectId;
+        readonly role?: "standard" | "orchestrator";
+        readonly archivedAt?: DateTime.Utc | null;
+      }) =>
+        projections.apply({
+          id: EventId.make(`event:create:${input.id}`),
+          type: "thread.created",
+          threadId: input.id,
+          occurredAt: now,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: input.id,
+            projectId: input.projectId,
+            title: input.id,
+            ...(input.role === undefined ? {} : { role: input.role }),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.1-codex",
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: input.id },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: input.archivedAt ?? null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+
+      const validOrchId = ThreadId.make("thread:proj-val:orch");
+      const standardId = ThreadId.make("thread:proj-val:standard");
+      const archivedOrchId = ThreadId.make("thread:proj-val:archived-orch");
+      const otherProjOrchId = ThreadId.make("thread:proj-val:other-proj-orch");
+      yield* applyThread({ id: validOrchId, projectId, role: "orchestrator" });
+      yield* applyThread({ id: standardId, projectId, role: "standard" });
+      yield* applyThread({
+        id: archivedOrchId,
+        projectId,
+        role: "orchestrator",
+        archivedAt: now,
+      });
+      yield* applyThread({
+        id: otherProjOrchId,
+        projectId: otherProjectId,
+        role: "orchestrator",
+      });
+
+      for (const [label, threadId] of [
+        ["missing", ThreadId.make("thread:proj-val:missing")],
+        ["standard", standardId],
+        ["archived", archivedOrchId],
+        ["other-project", otherProjOrchId],
+      ] as const) {
+        const err = yield* service
+          .update({
+            commandId: CommandId.make(`command:orch-validate:bad:${label}`),
+            projectId,
+            orchestratorThreadId: threadId,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(err, ProjectService.ProjectInvalidError);
+      }
+
+      const updated = yield* service.update({
+        commandId: CommandId.make("command:orch-validate:good"),
+        projectId,
+        orchestratorThreadId: validOrchId,
+      });
+      assert.equal(updated.orchestratorThreadId, validOrchId);
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

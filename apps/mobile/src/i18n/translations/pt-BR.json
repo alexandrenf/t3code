@@ -3568,6 +3568,7 @@
   "cf849f230e5cfa72": "Pinned context value",
   "548f9db69b69ff04": "Adding…",
   "32c722abbb7b5274": "Add pinned context",
+  "e377096a5115570a": "This project is not currently available.",
   "2224707fd5445f30": "Choose a project to view and edit its instructions and pinned context.",
   "e3ace3775e0ec66a": [
     {
@@ -3597,6 +3598,7 @@
   "aead92b761823bb0": "Falha ao remover \"{project}\"",
   "d94a4382aaf01787": "{count, plural, one {{count} checkout} other {{count} checkouts}}",
   "097a50ffe86aecc6": "Salvar nome do projeto",
+  "33237ad11ae570d5": "Instructions · {environment}",
   "f881afb8eb087aae": "Project instructions and pinned context",
   "7679d49fbd511b31": "Organizar",
   "da558d4aa2205fb0": "Fixar",
@@ -5037,6 +5039,7 @@
   "306a6f95ad9d52f7": "Não enviadas",
   "11276ab6c58b7a25": "Abre o rascunho no editor de nova tarefa. Deslize para a esquerda para descartar.",
   "99950f3a28d425fa": "Envia quando o ambiente se reconectar. Abre a tarefa para edição. Deslize para a esquerda para excluir.",
+  "7bc83752854adcf5": "Initialize Project Orchestrator for {project} on {environment}",
   "1bbb5317b0293959": "Initialize Project Orchestrator for {project}",
   "d71048f4fb9cf44a": "Aguardando sincronização",
   "0a260c7744afd0be": "Aguardando",

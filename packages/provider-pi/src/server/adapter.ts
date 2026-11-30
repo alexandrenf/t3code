@@ -446,6 +446,8 @@ interface PiPromptSend {
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
+  readonly rawMessage: string;
+  readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
   readonly messageId?: MessageId;
 }
 
@@ -708,7 +710,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const modelContextWindows = new Map<string, number>();
       let discoveredModels: ReadonlyArray<unknown> | null = null;
       let nextPromptId = 0;
-      const pendingPromptResponses: Array<PiPromptSend & { readonly id: string }> = [];
+      const pendingPromptResponses: Array<
+        PiPromptSend & {
+          readonly id: string;
+          readonly appContextOffered?: ReadonlyMap<string, string> | undefined;
+          readonly previousAppContextOffered?: ReadonlyMap<string, string> | undefined;
+        }
+      > = [];
       const pendingCompactResponses: Array<{
         readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
         readonly kind: "turn_start" | "steer";
@@ -726,13 +734,41 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           heldPrompts.push(prompt);
           return;
         }
+        const turn =
+          threadState?.activeTurn?.providerTurn.id === prompt.providerTurnId
+            ? threadState.activeTurn
+            : null;
+        const isSlashCommand = prompt.rawMessage.trimStart().startsWith("/");
+        const previousAppContextOffered = turn?.appContextOffered;
+        const seenAppContext = previousAppContextOffered ?? threadState?.appContextDelivered;
+        const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+          prompt.appContext,
+          seenAppContext,
+          isSlashCommand,
+        );
+        const message = ProviderAdapter.prependProviderAppContext(
+          unsentAppContext,
+          prompt.rawMessage,
+        );
+        const appContextOffered =
+          turn !== null && unsentAppContext.length > 0
+            ? ProviderAdapter.mergeProviderAppContext(seenAppContext, unsentAppContext)
+            : undefined;
         const id = `t3-prompt-${nextPromptId++}`;
-        yield* connection.send({ ...prompt.record, id });
+        yield* connection.send({ ...prompt.record, message, id });
+        if (turn !== null && appContextOffered !== undefined) {
+          turn.appContextOffered = appContextOffered;
+        }
         pendingPromptResponsesDrained ??= yield* Deferred.make<
           void,
           ProviderAdapter.ProviderAdapterProtocolError
         >();
-        pendingPromptResponses.push({ ...prompt, id });
+        pendingPromptResponses.push({
+          ...prompt,
+          id,
+          appContextOffered,
+          previousAppContextOffered,
+        });
       });
       // A just-released prompt has not started its run yet, so a settle probe
       // racing it would see Pi idle. Its ack re-arms the probe instead.
@@ -2233,6 +2269,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           ...state.providerThread,
           nativeThreadRef: providerRef(sessionFile),
         };
+        state.appContextDelivered = undefined;
+        if (state.activeTurn !== null) state.activeTurn.appContextOffered = undefined;
         lastNativeThreadId = sessionFile;
       };
 
@@ -2499,8 +2537,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             // Clear overflow failures only when compaction will retry; ordinary compaction must retain exhausted retries.
             if (event["willRetry"] === true) turn.failure = null;
-            if (threadState !== null) threadState.appContextDelivered = undefined;
-            turn.appContextOffered = undefined;
             turn.latestCompactionAfterTokens =
               nonNegativeInteger(result, "estimatedTokensAfter") ?? null;
             const summary = recordString(result, "summary");
@@ -2697,7 +2733,24 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               pendingPrompt !== undefined &&
               responseTurn !== null
             ) {
-              heldPrompts.splice(rejectedHeldCount++, 0, pendingPrompt);
+              if (
+                pendingPrompt.appContextOffered !== undefined &&
+                responseTurn.appContextOffered === pendingPrompt.appContextOffered
+              ) {
+                responseTurn.appContextOffered = pendingPrompt.previousAppContextOffered;
+              }
+              heldPrompts.splice(rejectedHeldCount++, 0, {
+                providerTurnId: pendingPrompt.providerTurnId,
+                kind: pendingPrompt.kind,
+                record: pendingPrompt.record,
+                rawMessage: pendingPrompt.rawMessage,
+                ...(pendingPrompt.appContext === undefined
+                  ? {}
+                  : { appContext: pendingPrompt.appContext }),
+                ...(pendingPrompt.messageId === undefined
+                  ? {}
+                  : { messageId: pendingPrompt.messageId }),
+              });
               return;
             }
             if (
@@ -2741,6 +2794,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (event["success"] !== false) return;
             if (command === "steer" || pendingPrompt?.kind === "steer") {
+              if (
+                responseTurn !== null &&
+                pendingPrompt?.appContextOffered !== undefined &&
+                responseTurn.appContextOffered === pendingPrompt.appContextOffered
+              ) {
+                responseTurn.appContextOffered = pendingPrompt.previousAppContextOffered;
+              }
               // A rejected steer refuses only that message; its target turn keeps running.
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
@@ -2871,6 +2931,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               // replays buffered wake events after they were observed.
               if (event["type"] === "compaction_start") nativeCompacting = true;
               if (event["type"] === "compaction_end") {
+                const compacted =
+                  event["aborted"] !== true &&
+                  event["result"] !== null &&
+                  event["result"] !== undefined;
+                if (compacted && threadState !== null) {
+                  threadState.appContextDelivered = undefined;
+                  if (threadState.activeTurn !== null) {
+                    threadState.activeTurn.appContextOffered = undefined;
+                  }
+                }
                 nativeCompacting = false;
                 // Send before the handler can probe settlement, so Pi sees the
                 // prompt first. Prompts whose turn ended or is stopping are dropped.
@@ -3636,32 +3706,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     kind: "turn_start",
                   });
                 } else if (payload !== null) {
-                  const isSlashCommand = payload.message.trimStart().startsWith("/");
-                  const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
-                    turnInput.appContext,
-                    state.appContextDelivered,
-                    isSlashCommand,
-                  );
-                  const promptMessage = ProviderAdapter.prependProviderAppContext(
-                    unsentAppContext,
-                    payload.message,
-                  );
                   yield* sendPrompt({
                     providerTurnId: providerTurn.id,
                     kind: "turn_start",
+                    rawMessage: payload.message,
+                    ...(turnInput.appContext === undefined
+                      ? {}
+                      : { appContext: turnInput.appContext }),
                     record: {
                       type: "prompt",
-                      message: promptMessage,
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
                   });
-                  if (unsentAppContext.length > 0) {
-                    activeTurn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
-                      state.appContextDelivered,
-                      unsentAppContext,
-                    );
-                  }
                 }
                 yield* emit({
                   type: "provider_turn.updated",
@@ -3750,34 +3807,20 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     kind: "steer",
                   });
                 } else if (payload !== null) {
-                  const isSlashSteer = payload.message.trimStart().startsWith("/");
-                  const seenAppContext = turn.appContextOffered ?? threadState?.appContextDelivered;
-                  const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
-                    steerInput.appContext,
-                    seenAppContext,
-                    isSlashSteer,
-                  );
-                  const steerMessage = ProviderAdapter.prependProviderAppContext(
-                    unsentAppContext,
-                    payload.message,
-                  );
                   yield* sendPrompt({
                     providerTurnId: turn.providerTurn.id,
                     kind: "steer",
                     messageId: steerInput.message.messageId,
+                    rawMessage: payload.message,
+                    ...(steerInput.appContext === undefined
+                      ? {}
+                      : { appContext: steerInput.appContext }),
                     record: {
                       type: "prompt",
-                      message: steerMessage,
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
                   });
-                  if (unsentAppContext.length > 0) {
-                    turn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
-                      seenAppContext,
-                      unsentAppContext,
-                    );
-                  }
                 }
                 turn.settleProbeGeneration += 1;
               }),

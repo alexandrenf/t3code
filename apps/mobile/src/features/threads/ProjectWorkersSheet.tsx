@@ -162,15 +162,12 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
         model.workers.map(({ worker, status, muted }) => {
           const isBusy = busyWorkerId === worker.id;
           return (
-            <View
-              key={worker.id}
-              className="flex-row items-center gap-2 border-b border-border py-3.5"
-            >
+            <View key={worker.id} className="gap-2.5 border-b border-border py-3.5">
               <Pressable
                 accessibilityRole="link"
                 accessibilityLabel={gt("Inspect worker {title}", { title: worker.title })}
                 onPress={() => openWorker(worker)}
-                className="min-w-0 flex-1 flex-row items-start gap-2.5 active:opacity-70"
+                className="flex-row items-start gap-2.5 active:opacity-70"
               >
                 <View
                   className={cn(
@@ -181,32 +178,32 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                 <View className="min-w-0 flex-1 gap-0.5">
                   <View className="flex-row items-center gap-1.5">
                     <Text
-                      className="shrink text-base font-t3-medium text-foreground"
+                      className="min-w-0 shrink text-base font-t3-medium text-foreground"
                       numberOfLines={1}
                     >
                       {worker.title}
                     </Text>
                     {muted ? (
-                      <View className="flex-row items-center gap-1 rounded-full bg-subtle px-1.5 py-0.5">
+                      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-1.5 py-0.5">
                         <SymbolView
                           name="eye.slash"
                           size={10}
                           tintColorClassName="accent-foreground-muted"
                           type="monochrome"
                         />
-                        <Text className="text-2xs text-foreground-muted">
+                        <Text className="shrink-0 text-2xs text-foreground-muted" numberOfLines={1}>
                           <T context="worker updates muted">Muted</T>
                         </Text>
                       </View>
                     ) : null}
                   </View>
                   <View className="flex-row items-center gap-2">
-                    <Text className="text-xs text-foreground-muted">
+                    <Text className="shrink-0 text-xs text-foreground-muted" numberOfLines={1}>
                       {workerStatusLabel(status, gt)}
                     </Text>
                     {worker.branch ? (
                       <Text
-                        className="shrink text-xs text-foreground-tertiary"
+                        className="min-w-0 shrink text-xs text-foreground-tertiary"
                         numberOfLines={1}
                         style={{ fontFamily: "Menlo" }}
                       >
@@ -217,7 +214,7 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                 </View>
               </Pressable>
               {canOperate ? (
-                <View className="flex-row items-center gap-1.5">
+                <View className="flex-row items-center gap-1.5 pl-5">
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={
@@ -227,9 +224,12 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                     }
                     disabled={isBusy}
                     onPress={() => toggleMute(worker)}
-                    className="rounded-full border border-border bg-card px-2.5 py-1.5 active:opacity-70 disabled:opacity-50"
+                    className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1.5 active:opacity-70 disabled:opacity-50"
                   >
-                    <Text className="text-xs font-t3-medium text-foreground-secondary">
+                    <Text
+                      className="text-xs font-t3-medium text-foreground-secondary"
+                      numberOfLines={1}
+                    >
                       {muted ? <T>Unmute</T> : <T>Mute</T>}
                     </Text>
                   </Pressable>
@@ -240,9 +240,12 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                     })}
                     disabled={isBusy}
                     onPress={() => detachWorker(worker)}
-                    className="rounded-full border border-border bg-card px-2.5 py-1.5 active:opacity-70 disabled:opacity-50"
+                    className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1.5 active:opacity-70 disabled:opacity-50"
                   >
-                    <Text className="text-xs font-t3-medium text-danger-foreground">
+                    <Text
+                      className="text-xs font-t3-medium text-danger-foreground"
+                      numberOfLines={1}
+                    >
                       <T>Detach</T>
                     </Text>
                   </Pressable>

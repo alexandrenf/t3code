@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   getOrchestratorWorkers,
@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { FileTextIcon, RotateCcwIcon, VolumeXIcon } from "lucide-react";
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
@@ -61,8 +61,18 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
   const ensureOrchestrator = useOrchestrationCommand(projectEnvironment.ensureOrchestrator, {
     reportFailure: false,
   });
-  const [isStartingFresh, setIsStartingFresh] = useState(false);
-  const confirmingFreshRef = useRef(false);
+  const orchestratorKey = scopedThreadKey(orchestratorRef);
+  const [startingFreshKey, setStartingFreshKey] = useState<string | null>(null);
+  const isStartingFresh = startingFreshKey === orchestratorKey;
+  const confirmingFreshKeyRef = useRef<string | null>(null);
+  const activeKeyRef = useRef<string | null>(orchestratorKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount and active orchestrator thread so settled rollovers cannot navigate or mutate after switching away
+  useEffect(() => {
+    activeKeyRef.current = orchestratorKey;
+    return () => {
+      activeKeyRef.current = null;
+    };
+  }, [orchestratorKey]);
 
   const workers = sortOrchestratorWorkersForBoard(getOrchestratorWorkers(threads, orchestratorRef));
   const counts = summarizeOrchestratorWorkers(workers);
@@ -88,8 +98,9 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
   };
 
   const handleFreshSession = async () => {
-    if (!canOperate || isStartingFresh || confirmingFreshRef.current) return;
-    confirmingFreshRef.current = true;
+    if (!canOperate || isStartingFresh || confirmingFreshKeyRef.current === orchestratorKey) return;
+    const startedKey = orchestratorKey;
+    confirmingFreshKeyRef.current = startedKey;
     const confirmMessage = [
       gt("Start a fresh Orchestrator session?"),
       gt(
@@ -100,14 +111,18 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
     const confirmed = api
       ? await settlePromise(() => api.dialogs.confirm(confirmMessage))
       : { _tag: "Success" as const, value: window.confirm(confirmMessage) };
-    confirmingFreshRef.current = false;
+    if (confirmingFreshKeyRef.current === startedKey) {
+      confirmingFreshKeyRef.current = null;
+    }
+    if (activeKeyRef.current !== startedKey) return;
     if (confirmed._tag === "Failure" || !confirmed.value) return;
-    setIsStartingFresh(true);
+    setStartingFreshKey(startedKey);
     const result = await ensureOrchestrator({
       environmentId: orchestratorRef.environmentId,
       input: { projectId, freshSession: true },
     });
-    setIsStartingFresh(false);
+    if (activeKeyRef.current !== startedKey) return;
+    setStartingFreshKey(null);
     if (result._tag === "Success") {
       onNavigateToThread(scopeThreadRef(orchestratorRef.environmentId, result.value.threadId));
       return;

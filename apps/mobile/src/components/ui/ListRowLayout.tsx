@@ -11,6 +11,7 @@ export interface ListRowContentProps {
   readonly leading?: ReactNode;
   readonly label: string;
   readonly description?: string;
+  readonly descriptionNumberOfLines?: number;
   readonly detail?: string;
   /** Rich secondary content under the description, such as scores with emphasized values. */
   readonly meta?: ReactNode;
@@ -22,6 +23,7 @@ export function ListRowLayout({
   leading,
   label,
   description,
+  descriptionNumberOfLines,
   detail,
   meta,
   disabled,
@@ -59,7 +61,11 @@ export function ListRowLayout({
           {label}
         </AppText>
         {description ? (
-          <AppText textRole="footnote" className="text-foreground-muted">
+          <AppText
+            textRole="footnote"
+            className="text-foreground-muted"
+            numberOfLines={descriptionNumberOfLines}
+          >
             {description}
           </AppText>
         ) : null}

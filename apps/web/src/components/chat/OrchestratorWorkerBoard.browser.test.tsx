@@ -86,4 +86,77 @@ describe("OrchestratorWorkerBoard", () => {
       expect(onNavigate).toHaveBeenCalledWith(scopeThreadRef(envId, nextOrchId)),
     );
   });
+
+  it("does not hijack navigation or leak isStartingFresh when switching away before settlement", async () => {
+    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+
+    let resolveConfirm!: (value: boolean) => void;
+    const confirmMock = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveConfirm = resolve;
+          }),
+      );
+    vi.mocked(readLocalApi).mockReturnValue({
+      dialogs: { confirm: confirmMock },
+    } as unknown as LocalApi);
+
+    let resolveEnsure!: (
+      value: AsyncResult.AsyncResult<{ readonly threadId: ThreadId }, never>,
+    ) => void;
+    const ensureSpy = vi.fn(
+      () =>
+        new Promise<AsyncResult.AsyncResult<{ readonly threadId: ThreadId }, never>>((resolve) => {
+          resolveEnsure = resolve;
+        }),
+    );
+    vi.mocked(useOrchestrationCommand).mockReturnValue(ensureSpy as never);
+    const onNavigate = vi.fn();
+
+    const otherOrchRef = scopeThreadRef(envId, ThreadId.make("orch-other"));
+
+    await using screen = await render(
+      <OrchestratorWorkerBoard
+        orchestratorRef={orchestratorRef}
+        projectId={projectId}
+        onNavigateToThread={onNavigate}
+      />,
+    );
+
+    // Start fresh session on orch-1, then switch to orch-other while ensureOrchestrator is in flight.
+    await userEvent.click(screen.getByRole("button", { name: "Fresh session" }));
+    await expect.element(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
+
+    await screen.rerender(
+      <OrchestratorWorkerBoard
+        orchestratorRef={otherOrchRef}
+        projectId={ProjectId.make("proj-2")}
+        onNavigateToThread={onNavigate}
+      />,
+    );
+
+    // isStartingFresh does not leak onto orch-other.
+    await expect.element(screen.getByRole("button", { name: "Fresh session" })).toBeEnabled();
+
+    // Settling orch-1's ensureOrchestrator does not yank navigation back.
+    resolveEnsure(AsyncResult.success({ threadId: ThreadId.make("orch-new") }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    // Starting fresh session on orch-other and unmounting before confirm resolves does not invoke ensureOrchestrator.
+    await userEvent.click(screen.getByRole("button", { name: "Fresh session" }));
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    await screen.unmount();
+
+    resolveConfirm(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
 });

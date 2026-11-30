@@ -2182,4 +2182,62 @@ describe("MuseAdapterV2", () => {
       assert.strictEqual(child.subagent.result, "budget_exhausted");
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
+
+  it.effect("re-delivers appContext when a relaunched host starts a fresh native session", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeMuse("first");
+      const replacement = yield* makeFakeMuse("second");
+      const harness = yield* makeHarness(fake, INSTANCE_ID, undefined, replacement);
+      const appContext = [
+        {
+          key: "t3_project_orchestrator_role",
+          text: "Coordinate project workers.",
+          kind: "application" as const,
+        },
+      ];
+
+      const firstInput = yield* turnInput(harness.providerThread, 1);
+      yield* harness.runtime.startTurn({ ...firstInput, appContext });
+      const firstCall = yield* fake.takeCall("turn/start");
+      const firstTexts = (firstCall.params.input as ReadonlyArray<{ text?: string }>)
+        .flatMap((part) => (part.text === undefined ? [] : [part.text]))
+        .join("\n");
+      assert.include(
+        firstTexts,
+        "<t3_project_orchestrator_role>Coordinate project workers.</t3_project_orchestrator_role>",
+      );
+      yield* fake.emit("turn/completed", { turnId: firstCall.commandId, terminal: "completed" });
+      assert.strictEqual((yield* harness.takeEvent("turn.terminal")).status, "completed");
+
+      // Host disconnects while idle; relaunch via ensureThread starts a fresh session/start.
+      yield* fake.disconnect();
+      yield* harness.takeEvent(
+        "provider_session.updated",
+        (event) => event.providerSession.status === "error",
+      );
+
+      const freshThread = yield* harness.runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection(),
+        runtimePolicy,
+      });
+      yield* replacement.takeCall("session/start");
+
+      const secondInput = yield* turnInput(freshThread, 2);
+      yield* harness.runtime.startTurn({ ...secondInput, appContext });
+      const secondCall = yield* replacement.takeCall("turn/start");
+      const secondTexts = (secondCall.params.input as ReadonlyArray<{ text?: string }>)
+        .flatMap((part) => (part.text === undefined ? [] : [part.text]))
+        .join("\n");
+      assert.include(
+        secondTexts,
+        "<t3_project_orchestrator_role>Coordinate project workers.</t3_project_orchestrator_role>",
+      );
+      yield* replacement.emit("turn/completed", {
+        turnId: secondCall.commandId,
+        terminal: "completed",
+      });
+      assert.strictEqual((yield* harness.takeEvent("turn.terminal")).status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
 });

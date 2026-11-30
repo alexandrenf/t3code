@@ -638,6 +638,30 @@ export const make = Effect.gen(function* () {
       if (workspaceRoot !== previousRoot) {
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       }
+      if (input.orchestratorThreadId != null) {
+        const orchestrator = yield* threadProjections.findThread(input.orchestratorThreadId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectOperationError({
+                operation: "read-project",
+                projectId: input.projectId,
+                cause,
+              }),
+          ),
+        );
+        if (
+          orchestrator === null ||
+          orchestrator.deletedAt !== null ||
+          orchestrator.archivedAt !== null ||
+          orchestrator.projectId !== input.projectId ||
+          orchestrator.role !== "orchestrator"
+        ) {
+          return yield* new ProjectInvalidError({
+            projectId: input.projectId,
+            detail: `Thread ${input.orchestratorThreadId} is not an active orchestrator in project ${input.projectId}.`,
+          });
+        }
+      }
       const command = {
         type: "project.meta.update",
         commandId: input.commandId,

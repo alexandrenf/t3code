@@ -251,6 +251,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     resume = false,
     turnKey = suffix,
     continuation?: { model?: string },
+    appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
   ) =>
     runtime.startTurn({
       appThread: {
@@ -284,6 +285,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
       rootNodeId: NodeId.make(`node-opencode-${turnKey}`),
       providerThread: startProviderThread,
       ...(resume ? { resume: true as const } : {}),
+      ...(appContext === undefined ? {} : { appContext }),
       message: {
         createdBy: continuation === undefined ? "user" : "agent",
         creationSource: continuation === undefined ? "web" : "provider",
@@ -5421,4 +5423,241 @@ it.effect("refuses a session on a server version the policy rates broken", () =>
       McpProviderSessions.layer,
     ]),
   ),
+);
+
+it.effect(
+  "delivers appContext on startTurn and steerTurn, dedupes unchanged entries, and resends after compaction or rollback",
+  () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      const nativeSessionId = "ses_app_context";
+      const forkSessionId = "ses_app_context_fork";
+      const sentPrompts: Array<{ readonly sessionID: string; readonly text: string }> = [];
+      const sessionMessages = new Map<
+        string,
+        Array<{
+          readonly info: {
+            readonly id: string;
+            readonly sessionID: string;
+            readonly role: "user";
+            readonly time: { readonly created: number };
+          };
+          readonly parts: ReadonlyArray<{ readonly type: "text"; readonly text: string }>;
+        }>
+      >([
+        [nativeSessionId, []],
+        [forkSessionId, []],
+      ]);
+      const harness = yield* makeOpenCodeRuntimeHarness("app-context", nativeSessionId, {
+        event: {
+          subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+            options.signal?.addEventListener("abort", () => nativeEvents.close(), { once: true });
+            return { stream: nativeEvents.stream };
+          },
+        },
+        session: {
+          create: async () => ({
+            data: { id: nativeSessionId, time: { created: 1, updated: 1 } },
+          }),
+          get: async ({ sessionID }: { sessionID: string }) => ({
+            data: { id: sessionID, time: { created: 1, updated: 2 } },
+          }),
+          messages: async ({ sessionID }: { sessionID: string }) => ({
+            data: sessionMessages.get(sessionID) ?? [],
+          }),
+          fork: async ({ sessionID }: { sessionID: string }) => {
+            assert.equal(sessionID, nativeSessionId);
+            return { data: { id: forkSessionId, time: { created: 1, updated: 2 } } };
+          },
+          update: async () => ({ data: {} }),
+          promptAsync: async (payload: {
+            sessionID: string;
+            messageID: string;
+            parts: ReadonlyArray<{ type: string; text?: string }>;
+          }) => {
+            const text = payload.parts
+              .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
+              .join("\n");
+            sentPrompts.push({ sessionID: payload.sessionID, text });
+            sessionMessages.get(payload.sessionID)?.push({
+              info: {
+                id: payload.messageID,
+                sessionID: payload.sessionID,
+                role: "user",
+                time: { created: sentPrompts.length },
+              },
+              parts: [{ type: "text", text }],
+            });
+            return { data: true };
+          },
+        },
+      });
+
+      const roleEntry = {
+        key: "t3_project_orchestrator_role",
+        text: "Coordinate project workers.",
+        kind: "application" as const,
+      };
+      const noteEntryV1 = {
+        key: "mcp_app_note",
+        text: "Note v1",
+      };
+      const noteEntryV2 = {
+        key: "mcp_app_note",
+        text: "Note v2",
+      };
+
+      const finishTurn = (sessionID: string, msgId: string) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            nativeEvents.push({
+              type: "message.updated",
+              properties: {
+                info: {
+                  id: msgId,
+                  sessionID,
+                  role: "assistant",
+                  time: { created: 1, completed: 2 },
+                },
+              },
+            }),
+          );
+          yield* Effect.promise(() =>
+            nativeEvents.push({
+              type: "session.status",
+              properties: { sessionID, status: { type: "idle" } },
+            }),
+          );
+          yield* harness.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runDrain,
+          );
+        });
+
+      // Turn 1: startTurn prepends both entries; steerTurn sends only updated noteEntryV2.
+      yield* harness.startTurn(
+        "first turn",
+        harness.providerThread,
+        harness.policy,
+        false,
+        "turn-1",
+        undefined,
+        [roleEntry, noteEntryV1],
+      );
+      const turn1 = yield* harness.awaitLatestTurn((turn) => turn.status === "running");
+      assert.equal(sentPrompts.length, 1);
+      assert.include(
+        sentPrompts[0]?.text ?? "",
+        "<t3_project_orchestrator_role>Coordinate project workers.</t3_project_orchestrator_role>",
+      );
+      assert.include(
+        sentPrompts[0]?.text ?? "",
+        "<external_mcp_app_note>Note v1</external_mcp_app_note>",
+      );
+      assert.isTrue((sentPrompts[0]?.text ?? "").endsWith("first turn"));
+
+      yield* harness.runtime.steerTurn({
+        threadId: harness.threadId,
+        runId: RunId.make("run-opencode-turn-1"),
+        providerThread: harness.providerThread,
+        providerTurnId: turn1.id,
+        message: {
+          messageId: MessageId.make("steer-1"),
+          text: "steer update",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+        appContext: [roleEntry, noteEntryV2],
+      });
+      assert.equal(sentPrompts.length, 2);
+      assert.notInclude(sentPrompts[1]?.text ?? "", "t3_project_orchestrator_role");
+      assert.include(
+        sentPrompts[1]?.text ?? "",
+        "<external_mcp_app_note>Note v2</external_mcp_app_note>",
+      );
+      assert.isTrue((sentPrompts[1]?.text ?? "").endsWith("steer update"));
+
+      yield* finishTurn(nativeSessionId, "asst-1");
+
+      // Turn 2: unchanged entries are deduped.
+      yield* harness.startTurn(
+        "second turn",
+        harness.providerThread,
+        harness.policy,
+        false,
+        "turn-2",
+        undefined,
+        [roleEntry, noteEntryV2],
+      );
+      assert.equal(sentPrompts.length, 3);
+      assert.equal(sentPrompts[2]?.text, "second turn");
+      yield* finishTurn(nativeSessionId, "asst-2");
+
+      // Idle compaction clears delivered appContext; turn 3 re-injects both entries.
+      yield* Effect.promise(() =>
+        nativeEvents.push({
+          type: "session.compacted",
+          properties: { sessionID: nativeSessionId },
+        }),
+      );
+      yield* harness.startTurn(
+        "after compaction",
+        harness.providerThread,
+        harness.policy,
+        false,
+        "turn-3",
+        undefined,
+        [roleEntry, noteEntryV2],
+      );
+      assert.equal(sentPrompts.length, 4);
+      assert.include(
+        sentPrompts[3]?.text ?? "",
+        "<t3_project_orchestrator_role>Coordinate project workers.</t3_project_orchestrator_role>",
+      );
+      assert.include(
+        sentPrompts[3]?.text ?? "",
+        "<external_mcp_app_note>Note v2</external_mcp_app_note>",
+      );
+      yield* finishTurn(nativeSessionId, "asst-3");
+
+      // Rollback clears delivered appContext; turn 4 on rolled-back thread re-injects both entries.
+      const rolledBack = yield* harness.runtime.rollbackThread({
+        providerThread: harness.providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("cp-app-context"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [],
+      });
+      yield* harness.startTurn(
+        "after rollback",
+        rolledBack.providerThread,
+        harness.policy,
+        false,
+        "turn-4",
+        undefined,
+        [roleEntry, noteEntryV2],
+      );
+      assert.equal(sentPrompts.length, 5);
+      assert.equal(sentPrompts[4]?.sessionID, forkSessionId);
+      assert.include(
+        sentPrompts[4]?.text ?? "",
+        "<t3_project_orchestrator_role>Coordinate project workers.</t3_project_orchestrator_role>",
+      );
+      assert.include(
+        sentPrompts[4]?.text ?? "",
+        "<external_mcp_app_note>Note v2</external_mcp_app_note>",
+      );
+      yield* finishTurn(forkSessionId, "asst-4");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([
+        NodeServices.layer,
+        TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+      ]),
+    ),
 );

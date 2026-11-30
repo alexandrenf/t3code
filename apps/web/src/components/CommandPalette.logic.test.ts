@@ -1060,4 +1060,84 @@ describe("resolveOrchestratorProjectTarget", () => {
       }),
     ).toBeNull();
   });
+
+  it("prefers an existing active orchestrator in the same project group over creating a split-brain one on another checkout", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const projA = {
+      environmentId: envA,
+      id: ProjectId.make("app-a"),
+      orchestratorThreadId: ThreadId.make("orch-a"),
+      archivedAt: null,
+    };
+    const projB = {
+      environmentId: envB,
+      id: ProjectId.make("app-b"),
+      orchestratorThreadId: null,
+      archivedAt: null,
+    };
+    const projectGroups = [
+      {
+        memberProjectRefs: [
+          { environmentId: envA, projectId: projA.id },
+          { environmentId: envB, projectId: projB.id },
+        ],
+      },
+    ];
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [projA, projB],
+        projectGroups,
+        contextualProjectRef: { environmentId: envB, projectId: projB.id },
+        supportsOrchestration: () => true,
+        isEnvironmentConnected: () => true,
+      }),
+    ).toBe(projA);
+  });
+
+  it("prefers a connected capable member over an offline member with cached serverConfig", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const offlineA = {
+      environmentId: envA,
+      id: ProjectId.make("app-a"),
+      orchestratorThreadId: null,
+      archivedAt: null,
+    };
+    const onlineB = {
+      environmentId: envB,
+      id: ProjectId.make("app-b"),
+      orchestratorThreadId: null,
+      archivedAt: null,
+    };
+    const projectGroups = [
+      {
+        memberProjectRefs: [
+          { environmentId: envA, projectId: offlineA.id },
+          { environmentId: envB, projectId: onlineB.id },
+        ],
+      },
+    ];
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [offlineA, onlineB],
+        projectGroups,
+        contextualProjectRef: { environmentId: envA, projectId: offlineA.id },
+        supportsOrchestration: () => true,
+        isEnvironmentConnected: (envId) => envId === envB,
+      }),
+    ).toBe(onlineB);
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [offlineA, onlineB],
+        projectGroups,
+        contextualProjectRef: null,
+        supportsOrchestration: () => true,
+        isEnvironmentConnected: (envId) => envId === envB,
+      }),
+    ).toBe(onlineB);
+  });
 });

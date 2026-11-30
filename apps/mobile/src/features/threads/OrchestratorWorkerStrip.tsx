@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
@@ -28,7 +28,7 @@ import {
   type OrchestratorWorkerPillStatus,
   type OrchestratorWorkerStripSummaryBadge,
 } from "./orchestratorWorkerStrip.logic";
-import { useOpenThreadInspector } from "./thread-inspector-navigation";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 export function workerStatusDotClassName(status: OrchestratorWorkerPillStatus): string {
   switch (status) {
@@ -81,7 +81,7 @@ export function OrchestratorWorkerStrip(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
-  const openInspector = useOpenThreadInspector();
+  const openLinkedThread = useOpenLinkedThread();
   const threads = useThreadShells();
   const workers = getOrchestratorWorkers(threads, {
     environmentId: props.environmentId,
@@ -96,24 +96,10 @@ export function OrchestratorWorkerStrip(props: {
   const openWorker = (worker: EnvironmentThreadShell) => {
     void Haptics.selectionAsync();
     Keyboard.dismiss();
-    if (
-      openInspector(
-        { environmentId: props.environmentId, threadId: props.orchestratorThreadId },
-        {
-          type: "thread",
-          environmentId: String(worker.environmentId),
-          threadId: String(worker.id),
-        },
-      )
-    ) {
-      return;
-    }
-    navigation.dispatch(
-      StackActions.push("Thread", {
-        environmentId: String(worker.environmentId),
-        threadId: String(worker.id),
-      }),
-    );
+    openLinkedThread({
+      environmentId: String(worker.environmentId),
+      threadId: String(worker.id),
+    });
   };
 
   const openWorkersSheet = () => {
@@ -197,43 +183,98 @@ export function OrchestratorWorkerStrip(props: {
         Platform.OS === "android" ? "bg-thread-canvas" : "bg-screen",
       )}
     >
-      <View className="flex-row items-center gap-2 px-4">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("Manage {count} project workers", { count: model.counts.total })}
-          onPress={openWorkersSheet}
-          className="flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
-        >
-          <SymbolView
-            name="flowchart"
-            size={12}
-            tintColorClassName="accent-adaptive-indigo-600-300"
-            type="monochrome"
-          />
-          <Text className="text-xs font-t3-semibold text-foreground">
-            {model.counts.total === 0 ? (
-              <T>No workers</T>
-            ) : (
-              gt("{count, plural, one {{count} worker} other {{count} workers}}", {
-                count: model.counts.total,
-              })
-            )}
-          </Text>
-          <SymbolView
-            name="chevron.right"
-            size={10}
-            tintColorClassName="accent-foreground-muted"
-            type="monochrome"
-          />
-        </Pressable>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-1">
-          <View className="flex-row items-center gap-2">
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ flexGrow: 1 }}
+      >
+        <View className="flex-1 flex-row items-center justify-between gap-2 px-4">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Manage {count} project workers", { count: model.counts.total })}
+            onPress={openWorkersSheet}
+            className="shrink-0 flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+          >
+            <SymbolView
+              name="flowchart"
+              size={12}
+              tintColorClassName="accent-adaptive-indigo-600-300"
+              type="monochrome"
+            />
+            <Text className="text-xs font-t3-semibold text-foreground" numberOfLines={1}>
+              {model.counts.total === 0 ? (
+                <T>No workers</T>
+              ) : (
+                gt("{count, plural, one {{count} worker} other {{count} workers}}", {
+                  count: model.counts.total,
+                })
+              )}
+            </Text>
+            <SymbolView
+              name="chevron.right"
+              size={10}
+              tintColorClassName="accent-foreground-muted"
+              type="monochrome"
+            />
+          </Pressable>
+          <View className="shrink-0 flex-row items-center gap-1.5">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Project instructions")}
+              onPress={openInstructions}
+              className="shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70"
+            >
+              <SymbolView
+                name="doc.text"
+                size={11}
+                tintColorClassName="accent-foreground-muted"
+                type="monochrome"
+              />
+              <Text className="text-xs font-t3-medium text-foreground-secondary" numberOfLines={1}>
+                <T>Instructions</T>
+              </Text>
+            </Pressable>
+            {props.canOperateThread ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Start fresh orchestrator session")}
+                disabled={freshSessionBusy}
+                onPress={handleFreshSession}
+                className="shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
+              >
+                {freshSessionBusy ? (
+                  <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                ) : (
+                  <SymbolView
+                    name="arrow.clockwise"
+                    size={11}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                  />
+                )}
+                <Text
+                  className="text-xs font-t3-medium text-foreground-secondary"
+                  numberOfLines={1}
+                >
+                  <T>Fresh session</T>
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </ScrollView>
+      {model.badges.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View className="flex-row items-center gap-2.5 px-4">
             {model.badges.map((badge) => {
               const colors = summaryBadgeColors(badge.kind);
               return (
-                <View key={badge.kind} className="flex-row items-center gap-1">
-                  <View className={cn("h-1.5 w-1.5 rounded-full", colors.dotClassName)} />
-                  <Text className={cn("text-xs tabular-nums", colors.textClassName)}>
+                <View key={badge.kind} className="shrink-0 flex-row items-center gap-1">
+                  <View className={cn("h-1.5 w-1.5 shrink-0 rounded-full", colors.dotClassName)} />
+                  <Text
+                    className={cn("text-xs tabular-nums", colors.textClassName)}
+                    numberOfLines={1}
+                  >
                     {badgeLabel(badge)}
                   </Text>
                 </View>
@@ -241,48 +282,7 @@ export function OrchestratorWorkerStrip(props: {
             })}
           </View>
         </ScrollView>
-        <View className="flex-row items-center gap-1.5">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Project instructions")}
-            onPress={openInstructions}
-            className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70"
-          >
-            <SymbolView
-              name="doc.text"
-              size={11}
-              tintColorClassName="accent-foreground-muted"
-              type="monochrome"
-            />
-            <Text className="text-xs font-t3-medium text-foreground-secondary">
-              <T>Instructions</T>
-            </Text>
-          </Pressable>
-          {props.canOperateThread ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Start fresh orchestrator session")}
-              disabled={freshSessionBusy}
-              onPress={handleFreshSession}
-              className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
-            >
-              {freshSessionBusy ? (
-                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-              ) : (
-                <SymbolView
-                  name="arrow.clockwise"
-                  size={11}
-                  tintColorClassName="accent-foreground-muted"
-                  type="monochrome"
-                />
-              )}
-              <Text className="text-xs font-t3-medium text-foreground-secondary">
-                <T>Fresh session</T>
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+      ) : null}
       {model.workers.length > 0 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View className="flex-row items-center gap-1.5 px-4">
@@ -329,8 +329,7 @@ export function ManagedByOrchestratorBar(props: {
   readonly canOperateThread: boolean;
 }) {
   const gt = useGT();
-  const navigation = useNavigation();
-  const openInspector = useOpenThreadInspector();
+  const openLinkedThread = useOpenLinkedThread();
   const orchestrator = useThreadShell({
     environmentId: props.environmentId,
     threadId: props.orchestratorThreadId,
@@ -343,24 +342,10 @@ export function ManagedByOrchestratorBar(props: {
   const openOrchestrator = () => {
     void Haptics.selectionAsync();
     Keyboard.dismiss();
-    if (
-      openInspector(
-        { environmentId: props.environmentId, threadId: props.threadId },
-        {
-          type: "thread",
-          environmentId: String(props.environmentId),
-          threadId: String(props.orchestratorThreadId),
-        },
-      )
-    ) {
-      return;
-    }
-    navigation.dispatch(
-      StackActions.push("Thread", {
-        environmentId: String(props.environmentId),
-        threadId: String(props.orchestratorThreadId),
-      }),
-    );
+    openLinkedThread({
+      environmentId: String(props.environmentId),
+      threadId: String(props.orchestratorThreadId),
+    });
   };
 
   const toggleMute = () => {
@@ -449,7 +434,7 @@ export function ManagedByOrchestratorBar(props: {
         ) : null}
       </Pressable>
       {props.canOperateThread ? (
-        <View className="flex-row items-center gap-1.5">
+        <View className="shrink-0 flex-row items-center gap-1.5">
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
@@ -457,9 +442,9 @@ export function ManagedByOrchestratorBar(props: {
             }
             disabled={busy}
             onPress={toggleMute}
-            className="rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
+            className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
           >
-            <Text className="text-xs font-t3-medium text-foreground-secondary">
+            <Text className="text-xs font-t3-medium text-foreground-secondary" numberOfLines={1}>
               {props.muted ? <T>Unmute</T> : <T>Mute</T>}
             </Text>
           </Pressable>
@@ -468,9 +453,9 @@ export function ManagedByOrchestratorBar(props: {
             accessibilityLabel={gt("Detach from Orchestrator")}
             disabled={busy}
             onPress={detach}
-            className="rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
+            className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70 disabled:opacity-50"
           >
-            <Text className="text-xs font-t3-medium text-foreground-secondary">
+            <Text className="text-xs font-t3-medium text-foreground-secondary" numberOfLines={1}>
               <T>Detach</T>
             </Text>
           </Pressable>

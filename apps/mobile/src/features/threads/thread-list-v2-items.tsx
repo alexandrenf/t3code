@@ -750,6 +750,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 export const ThreadListV2OrchestratorInitRow = memo(
   function ThreadListV2OrchestratorInitRow(props: {
     readonly project: EnvironmentProject;
+    readonly environmentLabel?: string | null;
+    readonly environmentMachine?: EnvironmentMachineKind | undefined;
     readonly pane?: "screen" | "sidebar";
     readonly showTrailingDivider?: boolean;
     readonly onEnsureOrchestrator: (project: EnvironmentProject) => Promise<void>;
@@ -793,6 +795,23 @@ export const ThreadListV2OrchestratorInitRow = memo(
           >
             {canOperate ? <T>Initialize to coordinate workers</T> : <T>Read-only connection</T>}
           </Text>
+          {props.environmentLabel ? (
+            <View className="mt-0.5 flex-row items-center gap-1">
+              {props.environmentMachine ? (
+                <EnvironmentMachineSymbol
+                  kind={props.environmentMachine}
+                  size={11}
+                  tintColorClassName={rowAppearance.tertiaryIconTintClassName}
+                />
+              ) : null}
+              <Text
+                className={cn("min-w-0 shrink text-xs", rowAppearance.tertiaryForegroundClassName)}
+                numberOfLines={1}
+              >
+                {props.environmentLabel}
+              </Text>
+            </View>
+          ) : null}
         </View>
         {busy ? (
           <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
@@ -810,9 +829,16 @@ export const ThreadListV2OrchestratorInitRow = memo(
     return (
       <RowPressable
         accessibilityRole="button"
-        accessibilityLabel={gt("Initialize Project Orchestrator for {project}", {
-          project: props.project.title,
-        })}
+        accessibilityLabel={
+          props.environmentLabel
+            ? gt("Initialize Project Orchestrator for {project} on {environment}", {
+                project: props.project.title,
+                environment: props.environmentLabel,
+              })
+            : gt("Initialize Project Orchestrator for {project}", {
+                project: props.project.title,
+              })
+        }
         accessibilityState={{ disabled: busy || !canOperate, busy }}
         disabled={busy || !canOperate}
         className={rowAppearance.className}

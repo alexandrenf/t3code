@@ -420,6 +420,7 @@ const make = Effect.gen(function* () {
       projection.thread.projectId !== input.projectId ||
       projection.thread.archivedAt !== null ||
       projection.thread.deletedAt !== null ||
+      projection.thread.role === "orchestrator" ||
       (yield* threads
         .getMessageCount(threadId)
         .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))) > 0 ||

@@ -44,6 +44,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
+import { resolveProjectOverviewInstructionsMembers } from "./projectInstructions.logic";
 import { leaveSettingsPage } from "./settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
 import { DEFAULT_SETTINGS_PAGE } from "../layout/workspace/workspace-tab-navigation";
@@ -187,13 +188,10 @@ function ProjectOverviewContent(props: {
         target === undefined ||
         target.serverConfig.environment.capabilities.projectOrganization === true,
     );
-  const instructionsMember =
-    props.members.find(
-      (member) =>
-        member.isScratch !== true &&
-        props.connectedTargets.find((entry) => entry.environmentId === member.environmentId)
-          ?.serverConfig.environment.capabilities.projectOrchestration === true,
-    ) ?? null;
+  const instructionsMembers = resolveProjectOverviewInstructionsMembers({
+    members: props.members,
+    connectedTargets: props.connectedTargets,
+  });
   // One machine at a time, stopping at the first failure, as web does.
   const organize = async (input: { readonly pinned?: boolean; readonly archived?: boolean }) => {
     setIsOrganizing(true);
@@ -381,19 +379,33 @@ function ProjectOverviewContent(props: {
             ) : null}
           </View>
         </View>
-        {instructionsMember !== null ? (
-          <ListRow
-            icon="doc.text"
-            label={gt("Instructions")}
-            description={gt("Project instructions and pinned context")}
-            onPress={() =>
-              navigation.navigate("SettingsProjectInstructions", {
-                environmentId: String(instructionsMember.environmentId),
-                projectId: String(instructionsMember.id),
-              })
-            }
-          />
-        ) : null}
+        {instructionsMembers.map((member) => {
+          const environmentLabel =
+            props.environments.find((entry) => entry.environmentId === member.environmentId)
+              ?.label ?? gt("Environment");
+          return (
+            <ListRow
+              key={`${member.environmentId}:${member.id}`}
+              icon="doc.text"
+              label={
+                props.members.length === 1
+                  ? gt("Instructions")
+                  : gt("Instructions · {environment}", { environment: environmentLabel })
+              }
+              description={
+                props.members.length === 1
+                  ? gt("Project instructions and pinned context")
+                  : member.workspaceRoot
+              }
+              onPress={() =>
+                navigation.navigate("SettingsProjectInstructions", {
+                  environmentId: String(member.environmentId),
+                  projectId: String(member.id),
+                })
+              }
+            />
+          );
+        })}
       </SettingsSection>
 
       {canOrganize ? (

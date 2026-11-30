@@ -23,13 +23,15 @@ export function getProjectOrchestratorThread(
 ): EnvironmentThreadShell | null {
   if (!project) return null;
   if (project.orchestratorThreadId != null) {
-    const byId = threads.find(
-      (thread) =>
-        thread.environmentId === project.environmentId &&
-        thread.id === project.orchestratorThreadId &&
-        thread.deletedAt === null,
+    return (
+      threads.find(
+        (thread) =>
+          thread.environmentId === project.environmentId &&
+          thread.id === project.orchestratorThreadId &&
+          thread.deletedAt === null &&
+          thread.archivedAt === null,
+      ) ?? null
     );
-    if (byId) return byId;
   }
   return (
     threads.find(

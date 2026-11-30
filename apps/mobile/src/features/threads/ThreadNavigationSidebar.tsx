@@ -11,6 +11,11 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_LIST_ROW_LAYOUT } from "./threadListAnimations";
@@ -32,6 +37,7 @@ import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-pref
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { useEnvironmentsWithScope } from "../../state/session";
 import {
   useLaunchingThreads,
   usePendingNewTasks,
@@ -83,6 +89,11 @@ import {
 } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+
+const EMPTY_SCOPED_PROJECT_REFS: ReadonlyArray<{
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+}> = [];
 
 type SidebarListItem =
   | ThreadListV2ListItem
@@ -266,6 +277,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
+    connectedEnvironmentIds,
     settlementEnvironmentIds,
     snoozeEnvironmentIds,
     snoozePresetsByEnvironmentId,
@@ -278,12 +290,21 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const scopedProjectRefs = selectedProjectScope?.projectRefs ?? EMPTY_SCOPED_PROJECT_REFS;
+  const operableProjectEnvironmentIds = useEnvironmentsWithScope(
+    scopedProjectRefs,
+    AuthOrchestrationOperateScope,
+  );
+  const orchestratorInitSpansMultipleEnvironments =
+    new Set(scopedProjectRefs.map((ref) => ref.environmentId)).size > 1;
   const orchestratorInitProject = resolveOrchestratorInitProject({
     searchQuery: props.searchQuery,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
     projectByKey,
     threads: launchingThreads,
     projectOrchestrationEnvironmentIds,
+    connectedEnvironmentIds,
+    operableEnvironmentIds: operableProjectEnvironmentIds,
   });
   const {
     layout: threadListV2Layout,
@@ -408,6 +429,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           <ThreadListV2OrchestratorInitRow
             pane="sidebar"
             project={item.project}
+            environmentLabel={
+              orchestratorInitSpansMultipleEnvironments
+                ? (savedConnectionsById[item.project.environmentId]?.environmentLabel ?? null)
+                : null
+            }
+            environmentMachine={
+              orchestratorInitSpansMultipleEnvironments
+                ? machineByEnvironmentId.get(item.project.environmentId)
+                : undefined
+            }
             showTrailingDivider={item.showTrailingDivider}
             onEnsureOrchestrator={handleEnsureProjectOrchestrator}
           />

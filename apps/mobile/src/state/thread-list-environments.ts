@@ -62,7 +62,7 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
   const loadedEnvironmentIds = new Set<EnvironmentId>();
   const autoSettleOptOutEnvironmentIds = new Set<EnvironmentId>();
   const projectOrchestrationEnvironmentIds = new Set<EnvironmentId>();
-  const reorderableEnvironmentIds = new Set<EnvironmentId>();
+  const connectedEnvironmentIds = new Set<EnvironmentId>();
   const snoozePresetsByEnvironmentId = new Map<EnvironmentId, ListEnvironment["snoozePresets"]>();
   for (const [
     id,
@@ -74,18 +74,19 @@ function collectEnvironments(environments: ReadonlyMap<EnvironmentId, ListEnviro
     loadedEnvironmentIds.add(id);
     if (capabilities.threadAutoSettleOptOut === true) autoSettleOptOutEnvironmentIds.add(id);
     if (capabilities.projectOrchestration === true) projectOrchestrationEnvironmentIds.add(id);
-    if (isConnected) reorderableEnvironmentIds.add(id);
+    if (isConnected) connectedEnvironmentIds.add(id);
   }
   return {
     providersByEnvironmentId,
     machineByEnvironmentId,
+    connectedEnvironmentIds,
     settlementEnvironmentIds: loadedEnvironmentIds,
     snoozeEnvironmentIds: loadedEnvironmentIds,
     pinningEnvironmentIds: loadedEnvironmentIds,
     autoSettleOptOutEnvironmentIds,
     projectOrchestrationEnvironmentIds,
-    pinReorderEnvironmentIds: reorderableEnvironmentIds,
-    activeReorderEnvironmentIds: reorderableEnvironmentIds,
+    pinReorderEnvironmentIds: connectedEnvironmentIds,
+    activeReorderEnvironmentIds: connectedEnvironmentIds,
     titleRegenerationEnvironmentIds: loadedEnvironmentIds,
     snoozePresetsByEnvironmentId,
   };

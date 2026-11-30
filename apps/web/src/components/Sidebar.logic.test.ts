@@ -2008,6 +2008,88 @@ describe("project orchestrator sidebar ordering and folder dot", () => {
     expect(arranged.threads).toEqual([localOrchestrator, localWorker, remoteRegular]);
   });
 
+  it("does not fall back to an older orchestrator thread when orchestratorThreadId points to a pinned/settled active orchestrator", () => {
+    const activePinnedOrchId = ThreadId.make("orch-active-pinned");
+    const olderOrch = makeThreadFixture({
+      id: ThreadId.make("orch-older"),
+      environmentId: localEnvironmentId,
+      role: "orchestrator",
+    });
+    const standalone = makeThreadFixture({
+      id: ThreadId.make("standalone-1"),
+      environmentId: localEnvironmentId,
+    });
+    const olderWorker = makeThreadFixture({
+      id: ThreadId.make("worker-older"),
+      environmentId: localEnvironmentId,
+      managedByThreadId: olderOrch.id,
+    });
+
+    const arranged = orderProjectFolderThreads({
+      threads: [standalone, olderWorker, olderOrch],
+      orchestratorThreadId: activePinnedOrchId,
+      orchestratorEnvironmentId: localEnvironmentId,
+    });
+
+    expect(arranged.orchestrator).toBeNull();
+    expect(arranged.threads.map((thread) => thread.id)).toEqual([
+      standalone.id,
+      olderOrch.id,
+      olderWorker.id,
+    ]);
+    expect([...arranged.nestedWorkerKeys]).toEqual([
+      scopedThreadKey(scopeThreadRef(localEnvironmentId, olderWorker.id)),
+    ]);
+  });
+
+  it("nests managed workers under both orchestrators in a 2-env project folder while pinning the primary group orchestrator first", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const orchA = makeThreadFixture({
+      id: ThreadId.make("orch-a"),
+      environmentId: envA,
+      role: "orchestrator",
+    });
+    const workerA = makeThreadFixture({
+      id: ThreadId.make("worker-a"),
+      environmentId: envA,
+      managedByThreadId: orchA.id,
+    });
+    const orchB = makeThreadFixture({
+      id: ThreadId.make("orch-b"),
+      environmentId: envB,
+      role: "orchestrator",
+    });
+    const workerB = makeThreadFixture({
+      id: ThreadId.make("worker-b"),
+      environmentId: envB,
+      managedByThreadId: orchB.id,
+    });
+    const standalone = makeThreadFixture({
+      id: ThreadId.make("standalone"),
+      environmentId: envB,
+    });
+
+    const arranged = orderProjectFolderThreads({
+      threads: [standalone, workerB, orchB, workerA, orchA],
+      orchestratorThreadId: orchA.id,
+      orchestratorEnvironmentId: envA,
+    });
+
+    expect(arranged.orchestrator).toBe(orchA);
+    expect(arranged.threads.map((thread) => `${thread.environmentId}:${thread.id}`)).toEqual([
+      `${envA}:${orchA.id}`,
+      `${envA}:${workerA.id}`,
+      `${envB}:${standalone.id}`,
+      `${envB}:${orchB.id}`,
+      `${envB}:${workerB.id}`,
+    ]);
+    expect([...arranged.nestedWorkerKeys]).toEqual([
+      scopedThreadKey(scopeThreadRef(envB, workerB.id)),
+      scopedThreadKey(scopeThreadRef(envA, workerA.id)),
+    ]);
+  });
+
   it("excludes nested managed workers from active reordering and plans drops against top-level threads", () => {
     const serverConfigs = new Map([[localEnvironmentId, { environment: {} } as never]]);
     const standaloneA = makeThreadFixture({

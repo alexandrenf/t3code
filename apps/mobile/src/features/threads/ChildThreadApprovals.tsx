@@ -223,9 +223,11 @@ function pruneChildUserInputAttachmentDrafts(
 function ChildUserInput({
   entry,
   maxHeight,
+  onInputFocusChange,
 }: {
   readonly entry: ChildThreadUserInput;
   readonly maxHeight: DerivedValue<number>;
+  readonly onInputFocusChange?: (focused: boolean) => void;
 }) {
   const gt = useGT();
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -373,7 +375,7 @@ function ChildUserInput({
   };
 
   const handleDismiss = async () => {
-    if (!canRespond || responding) return;
+    if (!canRespond || responding || !entry.userInput.dismissible) return;
     setResponding(true);
     setError(null);
     const result = await dismissUserInput({
@@ -426,6 +428,7 @@ function ChildUserInput({
         respondingUserInputId={responding ? entry.userInput.requestId : null}
         onSelectOption={handleSelectOption}
         onChangeCustomAnswer={handleChangeCustomAnswer}
+        onInputFocusChange={onInputFocusChange}
         onSubmit={handleSubmit}
         onDismiss={handleDismiss}
       />
@@ -445,9 +448,11 @@ function ChildUserInput({
 export function ChildThreadApprovals({
   threadRef,
   maxHeight,
+  onInputFocusChange,
 }: {
   readonly threadRef: ScopedThreadRef | null;
   readonly maxHeight: DerivedValue<number>;
+  readonly onInputFocusChange?: (focused: boolean) => void;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   const userInputs = useAtomValue(childThreadUserInputsAtom(threadRef));
@@ -477,6 +482,7 @@ export function ChildThreadApprovals({
             ])}
             entry={entry}
             maxHeight={maxHeight}
+            onInputFocusChange={onInputFocusChange}
           />
         ))}
       </ScrollView>

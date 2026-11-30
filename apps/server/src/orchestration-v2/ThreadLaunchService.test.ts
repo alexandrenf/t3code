@@ -4390,5 +4390,17 @@ it.effect("binds managedByThreadId when launching with reuseExistingThread: true
     const projection = yield* threads.getThreadProjection(workerId);
     assert.equal(projection.thread.managedByThreadId, orchId);
     assert.equal(projection.thread.role, "worker");
+
+    // Cannot reuse an orchestrator thread during launch (validateReusableThread guard).
+    const reuseOrchErr = yield* launches
+      .launch({
+        ...launchInput({
+          command: "command:launch:reuse-orch-rejected",
+          thread: orchId,
+        }),
+        reuseExistingThread: true,
+      })
+      .pipe(Effect.flip);
+    assert.equal(reuseOrchErr._tag, "ThreadLaunchError");
   }).pipe(Effect.provide(harness.layer));
 });

@@ -328,6 +328,7 @@ interface ActiveOpenCodeTurn {
   admissionStatusSequence: number;
   admissionSettled: Deferred.Deferred<void>;
   admissionAbortController: AbortController | null;
+  appContextOffered: ReadonlyMap<string, string> | undefined;
 }
 
 type OpenCodeAdmissionSignal =
@@ -438,6 +439,7 @@ interface OpenCodeThreadState {
   permission: PermissionRuleset;
   /** Parent rules last written into this child's `permission`; empty for root sessions. */
   inheritedPermission: PermissionRuleset;
+  appContextDelivered: ReadonlyMap<string, string> | undefined;
 }
 
 interface OpenCodeRequestOwner {
@@ -1598,6 +1600,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               lifecyclePermit: Semaphore.makeUnsafe(1),
               permission: childPermission,
               inheritedPermission: openCodePermissionRules(turn.runtimePolicy),
+              appContextDelivered: undefined,
             });
             yield* emitProviderEvent({
               type: "app_thread.created",
@@ -2287,6 +2290,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 lastError = turn.contextOverflow.message;
               }
               turn.finalized = true;
+              if (status === "completed" && turn.appContextOffered !== undefined) {
+                state.appContextDelivered = turn.appContextOffered;
+              }
               if (turn.priorWakeSettled !== null)
                 yield* Deferred.succeed(turn.priorWakeSettled, undefined);
               const completedAt = yield* DateTime.now;
@@ -2552,6 +2558,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             admissionStatusSequence: 0,
             admissionSettled: Deferred.makeUnsafe<void>(),
             admissionAbortController: null,
+            appContextOffered: undefined,
           };
           state.activeTurn = turn;
           state.providerTurns.set(String(providerTurnId), providerTurn);
@@ -3049,9 +3056,13 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               return;
             case "session.compacted": {
               const state = threads.get(event.properties.sessionID);
-              if (state?.activeTurn !== undefined && state.activeTurn !== null) {
-                state.activeTurn.contextOverflow = null;
-                yield* emitCompactionItem(state, state.activeTurn);
+              if (state !== undefined) {
+                state.appContextDelivered = undefined;
+                if (state.activeTurn !== null) {
+                  state.activeTurn.appContextOffered = undefined;
+                  state.activeTurn.contextOverflow = null;
+                  yield* emitCompactionItem(state, state.activeTurn);
+                }
               }
               return;
             }
@@ -3384,6 +3395,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             lifecyclePermit: Semaphore.makeUnsafe(1),
             permission: nativeSession.permission ?? [],
             inheritedPermission: parentSubagent?.parentState.permission ?? [],
+            appContextDelivered: undefined,
           };
           threads.set(nativeSession.id, state);
           return state;
@@ -3421,9 +3433,16 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          seenAppContext: ReadonlyMap<string, string> | undefined,
         ) {
-          if (turnInput.resume) return [];
-          const text = (yield* providerMessageTextWithAttachmentPaths({
+          if (turnInput.resume) {
+            return {
+              parts: [],
+              unsentAppContext:
+                [] as ReadonlyArray<ProviderAdapter.ProviderAdapterV2AppContextEntry>,
+            };
+          }
+          const rawText = (yield* providerMessageTextWithAttachmentPaths({
             text: turnInput.message.text,
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
@@ -3433,10 +3452,21 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
           });
-          if (text.length === 0 && files.length === 0) {
+          if (rawText.length === 0 && files.length === 0) {
             throw protocolError("OpenCode turns require text or at least one valid attachment");
           }
-          return [...(text.length === 0 ? [] : [{ type: "text" as const, text }]), ...files];
+          const isBareSlashCommand =
+            turnInput.message.attachments.length === 0 && rawText.startsWith("/");
+          const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+            turnInput.appContext,
+            seenAppContext,
+            isBareSlashCommand,
+          );
+          const text = ProviderAdapter.prependProviderAppContext(unsentAppContext, rawText);
+          return {
+            parts: [...(text.length === 0 ? [] : [{ type: "text" as const, text }]), ...files],
+            unsentAppContext,
+          };
         });
 
         const readSnapshot = Effect.fnUntraced(function* (
@@ -3543,6 +3573,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           },
           abortController: AbortController,
           messageText: string,
+          onPromptDispatched?: () => void,
         ) {
           const sendIfLive =
             <A>(send: (signal: AbortSignal) => Promise<A>) =>
@@ -3577,7 +3608,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             return yield* sdkCall(
               "session.promptAsync",
               payload,
-              sendIfLive((signal) => client.session.promptAsync(payload, { signal })),
+              sendIfLive((signal) => {
+                onPromptDispatched?.();
+                return client.session.promptAsync(payload, { signal });
+              }),
             ).pipe(Effect.asVoid);
           }
           const receipt = Deferred.makeUnsafe<void>();
@@ -3778,8 +3812,14 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 !continuation &&
                 turnInput.message.text.trim() === "/compact" &&
                 turnInput.message.attachments.length === 0;
-              const parts =
-                isCompaction || continuation ? [] : yield* resolvePromptParts(turnInput);
+              const { parts, unsentAppContext } =
+                isCompaction || continuation
+                  ? {
+                      parts: [],
+                      unsentAppContext:
+                        [] as ReadonlyArray<ProviderAdapter.ProviderAdapterV2AppContextEntry>,
+                    }
+                  : yield* resolvePromptParts(turnInput, state.appContextDelivered);
               const startedAt = yield* DateTime.now;
               const syntheticNativeTurnId = `${sessionId}:attempt:${turnInput.attemptId}`;
               const providerTurnId = idAllocator.derive.providerTurn({
@@ -3842,6 +3882,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   ? null
                   : // @effect-diagnostics-next-line abortControllerInEffect:off - Turn interruption owns prompt admission cancellation.
                     new AbortController(),
+                appContextOffered: undefined,
               };
               if (turn.admissionMessageId !== null)
                 turn.usage.promptMessageIds.add(turn.admissionMessageId);
@@ -3958,7 +3999,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                     turn.contextOverflow !== null ||
                     nativeStreamFailure !== null
                       ? Effect.void
-                      : emitCompactionItem(state, turn),
+                      : Effect.sync(() => {
+                          state.appContextDelivered = undefined;
+                          turn.appContextOffered = undefined;
+                        }).pipe(Effect.andThen(emitCompactionItem(state, turn))),
                   ),
                   Effect.tap(() =>
                     finalizeTurn(state, turn, turn.interrupted ? "interrupted" : "completed"),
@@ -3984,6 +4028,14 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 },
                 admissionAbortController!,
                 turnInput.message.text,
+                () => {
+                  if (unsentAppContext.length > 0) {
+                    turn.appContextOffered = ProviderAdapter.mergeProviderAppContext(
+                      state.appContextDelivered,
+                      unsentAppContext,
+                    );
+                  }
+                },
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted
@@ -4060,7 +4112,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   `OpenCode model '${turn.modelSelection.model}' must use provider/model format`,
                 );
               }
-              const text = (yield* providerMessageTextWithAttachmentPaths({
+              const rawText = (yield* providerMessageTextWithAttachmentPaths({
                 text: steerInput.message.text,
                 attachments: steerInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
@@ -4075,13 +4127,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 attachments: steerInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
               });
-              if (text.length === 0 && files.length === 0) {
+              if (rawText.length === 0 && files.length === 0) {
                 return yield* protocolError("OpenCode steering requires text or an attachment");
               }
-              const parts = [
-                ...(text.length === 0 ? [] : [{ type: "text" as const, text }]),
-                ...files,
-              ];
               const admissionMessageId = yield* makeOpenCodeMessageId(messageIdClock);
               while (turn.admissionAbortController !== null) {
                 const pendingAdmission = turn.admissionSettled;
@@ -4094,6 +4142,24 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   `OpenCode turn ${steerInput.providerTurnId} is not active`,
                 );
               }
+              const isBareSlashCommand =
+                steerInput.message.attachments.length === 0 && rawText.startsWith("/");
+              const seenAppContext = turn.appContextOffered ?? state.appContextDelivered;
+              const unsentAppContext = ProviderAdapter.unsentProviderAppContext(
+                steerInput.appContext,
+                seenAppContext,
+                isBareSlashCommand,
+              );
+              const text = ProviderAdapter.prependProviderAppContext(unsentAppContext, rawText);
+              const parts = [
+                ...(text.length === 0 ? [] : [{ type: "text" as const, text }]),
+                ...files,
+              ];
+              const previousAppContextOffered = turn.appContextOffered;
+              const nextAppContextOffered =
+                unsentAppContext.length === 0
+                  ? undefined
+                  : ProviderAdapter.mergeProviderAppContext(seenAppContext, unsentAppContext);
               // A retry of a steer whose earlier attempt may have reached OpenCode stays uncertain.
               if (!turn.admissionPending) turn.admissionUncertain = false;
               turn.admissionGeneration = state.nextAdmissionGeneration++;
@@ -4130,10 +4196,21 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 },
                 admissionAbortController!,
                 steerInput.message.text,
+                () => {
+                  if (nextAppContextOffered !== undefined) {
+                    turn.appContextOffered = nextAppContextOffered;
+                  }
+                },
               ).pipe(
                 Effect.tapError((error) => {
                   if (!promptAdmissionIsCurrent(state, turn, generation)) return Effect.void;
                   if (isOpenCodePromptRejected(error) && !turn.admissionUncertain) {
+                    if (
+                      nextAppContextOffered !== undefined &&
+                      turn.appContextOffered === nextAppContextOffered
+                    ) {
+                      turn.appContextOffered = previousAppContextOffered;
+                    }
                     return reconcilePromptAdmission(state, turn);
                   }
                   // OpenCode may have taken this or an earlier attempt: wait for its output or Stop.
@@ -4396,7 +4473,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   ...rollbackInput.providerThread,
                   nativeThreadRef: providerRef(fork.id),
                 };
-                registerThread(fork, retainedThread, state?.appThread ?? null);
+                if (state !== undefined) state.appContextDelivered = undefined;
+                const forkState = registerThread(fork, retainedThread, state?.appThread ?? null);
+                forkState.appContextDelivered = undefined;
               }
               const snapshot = yield* readSnapshot(retainedThread);
               return {

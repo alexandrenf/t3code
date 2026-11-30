@@ -1746,6 +1746,7 @@ function ThreadDetailBody(
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
+                      onInputFocusChange={handleOwnedInputFocusChange}
                     />
                     <ThreadGuestShareBar
                       threadRef={props.selectedThreadDetailRef}

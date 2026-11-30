@@ -162,6 +162,8 @@ export function resolveOrchestratorInitProject(input: {
   readonly projectByKey: ReadonlyMap<string, EnvironmentProject>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly projectOrchestrationEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly connectedEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly operableEnvironmentIds?: ReadonlySet<EnvironmentId>;
 }): EnvironmentProject | null {
   if (input.searchQuery.trim().length > 0 || input.projectRefs === null) return null;
   const members = input.projectRefs
@@ -171,12 +173,22 @@ export function resolveOrchestratorInitProject(input: {
   if (members.some((project) => getProjectOrchestratorThread(input.threads, project) !== null)) {
     return null;
   }
+  const eligible = members.filter(
+    (project) =>
+      project.isScratch !== true &&
+      input.projectOrchestrationEnvironmentIds.has(project.environmentId),
+  );
+  if (eligible.length === 0) return null;
+  const isConnected = (project: EnvironmentProject) =>
+    input.connectedEnvironmentIds?.has(project.environmentId) ?? true;
+  const isOperable = (project: EnvironmentProject) =>
+    input.operableEnvironmentIds?.has(project.environmentId) ?? true;
   return (
-    members.find(
-      (project) =>
-        project.isScratch !== true &&
-        input.projectOrchestrationEnvironmentIds.has(project.environmentId),
-    ) ?? null
+    eligible.find((project) => isConnected(project) && isOperable(project)) ??
+    eligible.find(isConnected) ??
+    eligible.find(isOperable) ??
+    eligible[0] ??
+    null
   );
 }
 

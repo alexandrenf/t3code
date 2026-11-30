@@ -3809,6 +3809,12 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
+      if (input.freshContext === true && target.thread.role === "orchestrator") {
+        return yield* failure(
+          "invalid_request",
+          "freshContext is not supported on Project Orchestrator threads; start a fresh orchestrator session instead.",
+        );
+      }
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
@@ -4029,6 +4035,37 @@ const make = Effect.gen(function* () {
       if (target.id !== parent?.thread.id) {
         yield* assertTargetWithinLimits(limits, target);
       }
+      if (target.role === "orchestrator") {
+        return yield* failure(
+          "invalid_request",
+          "An orchestrator thread cannot be managed as a worker.",
+        );
+      }
+      const isModifyingExistingBinding =
+        input.action !== "attach" || target.managedByThreadId != null;
+      if (isModifyingExistingBinding) {
+        if (parent?.thread.role === "worker" || parent?.thread.managedByThreadId != null) {
+          return yield* failure(
+            "invalid_request",
+            "A managed worker thread cannot detach, mute, unmute, or rebind managed workers.",
+          );
+        }
+        if (target.managedByThreadId != null && target.managedByThreadId !== parent?.thread.id) {
+          const currentOrchestrator = yield* threadManagement
+            .getThreadShell(target.managedByThreadId)
+            .pipe(
+              Effect.mapError((error) =>
+                failure(
+                  "orchestration_error",
+                  `Unable to locate orchestrator thread ${target.managedByThreadId}: ${errorMessage(error)}`,
+                ),
+              ),
+            );
+          if (currentOrchestrator !== null && currentOrchestrator.deletedAt === null) {
+            yield* assertTargetWithinLimits(limits, currentOrchestrator);
+          }
+        }
+      }
       let orchestratorThreadId: ThreadId | undefined;
       if (input.action === "attach") {
         orchestratorThreadId = input.orchestratorThreadId ?? parent?.thread.id;
@@ -4041,10 +4078,22 @@ const make = Effect.gen(function* () {
         if (orchestratorThreadId === input.threadId) {
           return yield* failure("invalid_request", "A thread cannot manage itself.");
         }
-        if (target.role === "orchestrator") {
+        if (target.archivedAt !== null) {
           return yield* failure(
             "invalid_request",
-            "An orchestrator thread cannot be attached as a worker.",
+            `Thread ${target.id} is archived and cannot be attached as a worker.`,
+          );
+        }
+        if (
+          target.delegatedFrom !== undefined ||
+          target.workflowRun !== undefined ||
+          target.lineage.workflowStep === true ||
+          target.lineage.relationshipToParent === "subagent" ||
+          target.lineage.sideChat === true
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `Thread ${target.id} cannot be attached as a managed worker.`,
           );
         }
         const orchestrator = yield* threadManagement

@@ -950,28 +950,100 @@ export function resolveOrchestratorProjectTarget<
   >,
 >(input: {
   readonly projects: ReadonlyArray<TProject>;
+  readonly projectGroups?: ReadonlyArray<{
+    readonly memberProjectRefs: ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }>;
+  }>;
   readonly contextualProjectRef: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
   } | null;
   readonly supportsOrchestration: (environmentId: EnvironmentId) => boolean;
+  readonly hasActiveOrchestrator?: (project: TProject) => boolean;
+  readonly isEnvironmentConnected?: (environmentId: EnvironmentId) => boolean;
 }): TProject | null {
+  const hasOrchestrator = (project: TProject) =>
+    input.hasActiveOrchestrator
+      ? input.hasActiveOrchestrator(project)
+      : project.orchestratorThreadId != null;
+  const isConnected = (environmentId: EnvironmentId) =>
+    input.isEnvironmentConnected ? input.isEnvironmentConnected(environmentId) : true;
+  const isCapable = (project: TProject) => input.supportsOrchestration(project.environmentId);
   const eligible = (project: TProject | undefined): project is TProject =>
     project !== undefined &&
     !project.isScratch &&
     project.archivedAt == null &&
-    (project.orchestratorThreadId != null || input.supportsOrchestration(project.environmentId));
+    (hasOrchestrator(project) || isCapable(project));
+  const matchesRef = (
+    project: TProject,
+    ref: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null,
+  ) => ref !== null && project.environmentId === ref.environmentId && project.id === ref.projectId;
+
+  const pickBest = (
+    candidates: ReadonlyArray<TProject>,
+    preferredRef: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null,
+  ): TProject | null => {
+    const eligibleCandidates = candidates.filter(eligible);
+    if (eligibleCandidates.length === 0) return null;
+
+    // Prefer a checkout that already has an active orchestrator to avoid split-brain duplicates.
+    const withOrchestrator = eligibleCandidates.filter(hasOrchestrator);
+    if (withOrchestrator.length > 0) {
+      return (
+        withOrchestrator.find((project) => matchesRef(project, preferredRef)) ??
+        withOrchestrator.find((project) => isConnected(project.environmentId)) ??
+        withOrchestrator[0] ??
+        null
+      );
+    }
+
+    // Otherwise prefer a connected capable checkout over an offline checkout with cached config.
+    const connectedCapable = eligibleCandidates.filter(
+      (project) => isConnected(project.environmentId) && isCapable(project),
+    );
+    if (connectedCapable.length > 0) {
+      return (
+        connectedCapable.find((project) => matchesRef(project, preferredRef)) ??
+        connectedCapable[0] ??
+        null
+      );
+    }
+
+    return (
+      eligibleCandidates.find((project) => matchesRef(project, preferredRef)) ??
+      eligibleCandidates[0] ??
+      null
+    );
+  };
 
   if (input.contextualProjectRef !== null) {
-    const contextual = input.projects.find(
-      (project) =>
-        project.environmentId === input.contextualProjectRef?.environmentId &&
-        project.id === input.contextualProjectRef?.projectId,
+    const contextualRef = input.contextualProjectRef;
+    const contextualGroup = input.projectGroups?.find((group) =>
+      group.memberProjectRefs.some(
+        (ref) =>
+          ref.environmentId === contextualRef.environmentId &&
+          ref.projectId === contextualRef.projectId,
+      ),
     );
-    if (eligible(contextual)) return contextual;
+    if (contextualGroup !== undefined) {
+      const projectByKey = new Map(
+        input.projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
+      );
+      const groupMembers = contextualGroup.memberProjectRefs.flatMap((ref) => {
+        const member = projectByKey.get(`${ref.environmentId}:${ref.projectId}`);
+        return member ? [member] : [];
+      });
+      const groupTarget = pickBest(groupMembers, contextualRef);
+      if (groupTarget !== null) return groupTarget;
+    } else {
+      const contextual = input.projects.find((project) => matchesRef(project, contextualRef));
+      if (eligible(contextual)) return contextual;
+    }
   }
 
-  return input.projects.find((project) => eligible(project)) ?? null;
+  return pickBest(input.projects, null);
 }
 
 /**

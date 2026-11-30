@@ -80,7 +80,11 @@ export function childInputNowItem(
               count: childThreadInputs.length,
             }),
           )
-        : resolve(msg("Subagent waiting")),
+        : childThreadInputs.every(
+              (child) => child.lineage.sideChat !== true && child.managedByThreadId == null,
+            )
+          ? resolve(msg("Subagent waiting"))
+          : resolve(msg("Threads waiting")),
     description: childThreadInputs.map((child, index) => (
       <Fragment key={child.id}>
         {index > 0 ? " " : null}

@@ -16,7 +16,12 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ProjectId,
+  type SidebarProjectGroupingMode,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   use,
@@ -70,6 +75,7 @@ import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollR
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { useEnvironmentsWithScope } from "../../state/session";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
@@ -106,6 +112,11 @@ import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
+
+const EMPTY_SCOPED_PROJECT_REFS: ReadonlyArray<{
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+}> = [];
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -411,6 +422,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
+    connectedEnvironmentIds,
     settlementEnvironmentIds,
     snoozeEnvironmentIds,
     snoozePresetsByEnvironmentId,
@@ -423,12 +435,21 @@ export function HomeScreen(props: HomeScreenProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const scopedProjectRefs = v2ScopedProjectGroup?.projectRefs ?? EMPTY_SCOPED_PROJECT_REFS;
+  const operableProjectEnvironmentIds = useEnvironmentsWithScope(
+    scopedProjectRefs,
+    AuthOrchestrationOperateScope,
+  );
+  const orchestratorInitSpansMultipleEnvironments =
+    new Set(scopedProjectRefs.map((ref) => ref.environmentId)).size > 1;
   const orchestratorInitProject = resolveOrchestratorInitProject({
     searchQuery: props.searchQuery,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
     projectByKey,
     threads: props.threads,
     projectOrchestrationEnvironmentIds,
+    connectedEnvironmentIds,
+    operableEnvironmentIds: operableProjectEnvironmentIds,
   });
   const {
     layout: threadListV2Layout,
@@ -485,6 +506,16 @@ export function HomeScreen(props: HomeScreenProps) {
         <ThreadListV2OrchestratorInitRow
           pane={sidebarSurface ? "sidebar" : "screen"}
           project={item.project}
+          environmentLabel={
+            orchestratorInitSpansMultipleEnvironments
+              ? (props.savedConnectionsById[item.project.environmentId]?.environmentLabel ?? null)
+              : null
+          }
+          environmentMachine={
+            orchestratorInitSpansMultipleEnvironments
+              ? machineByEnvironmentId.get(item.project.environmentId)
+              : undefined
+          }
           showTrailingDivider={item.showTrailingDivider}
           onEnsureOrchestrator={props.onEnsureProjectOrchestrator}
         />
