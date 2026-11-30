@@ -1,4 +1,9 @@
+import {
+  isManagedWorkerThread,
+  isOrchestratorThread,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { ManagedByOrchestratorBar, OrchestratorWorkerStrip } from "./OrchestratorWorkerStrip";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
@@ -1746,6 +1751,23 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}
                     />
+                    {props.draftMode ? null : isOrchestratorThread(props.selectedThread) ? (
+                      <OrchestratorWorkerStrip
+                        environmentId={props.environmentId}
+                        projectId={props.selectedThread.projectId}
+                        orchestratorThreadId={props.selectedThread.id}
+                        canOperateThread={props.canOperateThread}
+                      />
+                    ) : isManagedWorkerThread(props.selectedThread) &&
+                      props.selectedThread.managedByThreadId != null ? (
+                      <ManagedByOrchestratorBar
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                        orchestratorThreadId={props.selectedThread.managedByThreadId}
+                        muted={props.selectedThread.orchestratorMuted === true}
+                        canOperateThread={props.canOperateThread}
+                      />
+                    ) : null}
                     {props.draftMode ? null : (
                       <ThreadSideChatsRow
                         environmentId={props.environmentId}

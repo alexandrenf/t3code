@@ -44,6 +44,7 @@ import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSw
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -79,6 +80,7 @@ import { threadCanArchive } from "../home/threadArchive";
 import { useCanShareWithGuest } from "./useCanShareWithGuest";
 import {
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
+  buildOrchestratorThreadMenuActions,
   resolveThreadListV2SnoozeGateExpiryMs,
   resolveThreadListV2SnoozeMenuSelection,
   resolveThreadListV2SnoozePresets,
@@ -745,12 +747,104 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   );
 });
 
+export const ThreadListV2OrchestratorInitRow = memo(
+  function ThreadListV2OrchestratorInitRow(props: {
+    readonly project: EnvironmentProject;
+    readonly pane?: "screen" | "sidebar";
+    readonly showTrailingDivider?: boolean;
+    readonly onEnsureOrchestrator: (project: EnvironmentProject) => Promise<void>;
+  }) {
+    const gt = useGT();
+    const theme = useUniwindTheme();
+    const sidebarPane = props.pane === "sidebar";
+    const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, false);
+    const canOperate = useEnvironmentScope(
+      props.project.environmentId,
+      AuthOrchestrationOperateScope,
+    );
+    const [busy, setBusy] = useState(false);
+
+    const handlePress = () => {
+      if (busy || !canOperate) return;
+      setBusy(true);
+      void props.onEnsureOrchestrator(props.project).finally(() => setBusy(false));
+    };
+
+    const inner = (
+      <View className="flex-row items-center gap-2.5">
+        <View className="h-7 w-7 items-center justify-center rounded-lg bg-subtle">
+          <SymbolView
+            name="flowchart"
+            size={15}
+            tintColorClassName="accent-adaptive-indigo-600-300"
+            type="monochrome"
+          />
+        </View>
+        <View className="min-w-0 flex-1">
+          <Text
+            className={cn("text-sm font-t3-semibold", rowAppearance.foregroundClassName)}
+            numberOfLines={1}
+          >
+            <T>Project Orchestrator</T>
+          </Text>
+          <Text
+            className={cn("text-xs", rowAppearance.tertiaryForegroundClassName)}
+            numberOfLines={1}
+          >
+            {canOperate ? <T>Initialize to coordinate workers</T> : <T>Read-only connection</T>}
+          </Text>
+        </View>
+        {busy ? (
+          <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+        ) : (
+          <SymbolView
+            name="plus"
+            size={14}
+            tintColorClassName={rowAppearance.mutedIconTintClassName}
+            type="monochrome"
+          />
+        )}
+      </View>
+    );
+
+    return (
+      <RowPressable
+        accessibilityRole="button"
+        accessibilityLabel={gt("Initialize Project Orchestrator for {project}", {
+          project: props.project.title,
+        })}
+        accessibilityState={{ disabled: busy || !canOperate, busy }}
+        disabled={busy || !canOperate}
+        className={rowAppearance.className}
+        interactionClassName={rowAppearance.interactionClassName}
+        interactionOpacity={rowAppearance.interactionOpacity}
+        onPress={handlePress}
+        style={rowAppearance.cardStyle}
+      >
+        {sidebarPane ? (
+          inner
+        ) : (
+          <View>
+            <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{inner}</View>
+            {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
+              <View className="ml-5 h-px bg-border-subtle" />
+            ) : null}
+          </View>
+        )}
+      </RowPressable>
+    );
+  },
+);
+
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
+  readonly isOrchestrator?: boolean;
+  readonly indentedUnderOrchestrator?: boolean;
+  readonly orchestratorMuted?: boolean;
   readonly wokeAt: string | null;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
@@ -781,6 +875,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly onPinThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnpinThread: (thread: EnvironmentThreadShell) => void;
   readonly onSetThreadAutoSettle: (thread: EnvironmentThreadShell, enabled: boolean) => void;
+  readonly onAttachToOrchestrator?: (thread: EnvironmentThreadShell) => void;
+  readonly onDetachFromOrchestrator?: (thread: EnvironmentThreadShell) => void;
+  readonly onSetOrchestratorMuted?: (thread: EnvironmentThreadShell, muted: boolean) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
@@ -831,10 +928,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onPinThread,
     onUnpinThread,
     onSetThreadAutoSettle,
+    onAttachToOrchestrator,
+    onDetachFromOrchestrator,
+    onSetOrchestratorMuted,
     onMoveThread,
   } = props;
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
+  const isOrchestratorRow = props.isOrchestrator === true;
+  const indentedRow = props.indentedUnderOrchestrator === true;
+  const orchestratorMutedRow = props.orchestratorMuted === true;
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const selectThread = () => onSelectThread(thread);
@@ -913,6 +1016,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       providerNameLabel,
       hasQueuedMessages: props.hasQueuedMessages === true,
       regeneratingTitle: isRegeneratingTitle,
+      isOrchestrator: isOrchestratorRow,
+      orchestratorMuted: orchestratorMutedRow,
     },
     m,
   );
@@ -972,6 +1077,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleMoveUp = useCallback(() => onMoveThread?.(thread, "up"), [onMoveThread, thread]);
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
+  const handleAttachToOrchestrator = useCallback(
+    () => onAttachToOrchestrator?.(thread),
+    [onAttachToOrchestrator, thread],
+  );
+  const handleDetachFromOrchestrator = useCallback(
+    () => onDetachFromOrchestrator?.(thread),
+    [onDetachFromOrchestrator, thread],
+  );
+  const handleSetOrchestratorMuted = useCallback(
+    (muted: boolean) => onSetOrchestratorMuted?.(thread, muted),
+    [onSetOrchestratorMuted, thread],
+  );
 
   const canUnsettle = variant === "slim";
   // The gate's only time-dependent edge is the queued-turn grace window, so its
@@ -1109,6 +1226,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       isRegeneratingTitle,
     ],
   );
+  const orchestratorMenuItems = useMemo<MenuAction[]>(
+    () =>
+      onAttachToOrchestrator || onDetachFromOrchestrator || onSetOrchestratorMuted
+        ? buildOrchestratorThreadMenuActions({ thread }, m)
+        : [],
+    [m, onAttachToOrchestrator, onDetachFromOrchestrator, onSetOrchestratorMuted, thread],
+  );
   const menuActions = useMemo<MenuAction[]>(() => {
     const nested = Platform.OS === "ios";
     const localized = (action: MenuAction): MenuAction => ({ ...action, title: m(action.title) });
@@ -1136,6 +1260,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           reorder: [],
           pin: [],
           secondary: [
+            ...orchestratorMenuItems,
             ...titleMenuItems,
             ...autoSettleMenuItems,
             localized(LEGACY_MENU_ACTIONS[0]!),
@@ -1152,7 +1277,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           direct: [...direct, localized(LEGACY_MENU_ACTIONS[0]!)],
           reorder: reorderMenuItems,
           pin: pinMenuItems,
-          secondary: [...titleMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
+          secondary: [
+            ...orchestratorMenuItems,
+            ...titleMenuItems,
+            localized(LEGACY_MENU_ACTIONS[1]!),
+          ],
         },
         m,
       );
@@ -1167,6 +1296,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ),
           pin: pinMenuItems,
           secondary: [
+            ...orchestratorMenuItems,
             ...titleMenuItems,
             ...autoSettleMenuItems,
             localized(LEGACY_MENU_ACTIONS[0]!),
@@ -1196,6 +1326,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         reorder: reorderMenuItems,
         pin: pinMenuItems,
         secondary: [
+          ...orchestratorMenuItems,
           ...titleMenuItems,
           ...autoSettleMenuItems,
           localized(LEGACY_MENU_ACTIONS[0]!),
@@ -1208,6 +1339,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     autoSettleMenuItems,
     canShareWithGuest,
     canUnsettle,
+    orchestratorMenuItems,
     pinMenuItems,
     props.settlementSupported,
     reorderMenuItems,
@@ -1263,6 +1395,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         });
       }
       if (nativeEvent.event === "delete") handleDelete();
+      if (nativeEvent.event === "orchestrator:attach") handleAttachToOrchestrator();
+      if (nativeEvent.event === "orchestrator:detach") handleDetachFromOrchestrator();
+      if (nativeEvent.event === "orchestrator:mute") handleSetOrchestratorMuted(true);
+      if (nativeEvent.event === "orchestrator:unmute") handleSetOrchestratorMuted(false);
       if (nativeEvent.event === "snooze:custom") {
         setCustomSnoozeOpen(true);
         return;
@@ -1289,12 +1425,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       thread,
       navigation,
       handleArchive,
+      handleAttachToOrchestrator,
       handleDelete,
+      handleDetachFromOrchestrator,
       handleRegenerateTitle,
       handleRename,
       handleMoveDown,
       handleMoveUp,
       handlePin,
+      handleSetOrchestratorMuted,
       handleSettle,
       handleSnooze,
       handleSetAutoSettle,
@@ -1379,11 +1518,24 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ? primaryAction.swipeHint
       : primaryAction.swipeSnoozeHint;
 
-  const titleTextInset = props.project ? projectIconSize + 8 : 0;
+  const titleTextInset = isOrchestratorRow || props.project ? projectIconSize + 8 : 0;
   const cardContent = (
-    <>
+    <View className={indentedRow ? "ml-3 border-l border-border-subtle pl-2.5" : undefined}>
       <View className="flex-row items-start gap-2">
-        {props.project ? (
+        {isOrchestratorRow ? (
+          <View className="justify-center" style={{ height: titleLineHeight }}>
+            <SymbolView
+              name="flowchart"
+              size={Math.max(15, Math.round(projectIconSize * 0.85))}
+              tintColorClassName={
+                selected
+                  ? selectedThreadRowColors.iconTintClassName
+                  : "accent-adaptive-indigo-600-300"
+              }
+              type="monochrome"
+            />
+          </View>
+        ) : props.project ? (
           <View className="justify-center" style={{ height: titleLineHeight }}>
             <ProjectFavicon
               environmentId={thread.environmentId}
@@ -1419,6 +1571,34 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           {thread.title}
         </Text>
         <View className="flex-row items-center gap-1.5" style={{ minHeight: titleLineHeight }}>
+          {isOrchestratorRow ? (
+            <View
+              className={cn("rounded-full px-1.5 py-0.5", selected ? "bg-white/15" : "bg-subtle")}
+            >
+              <Text
+                className={cn(
+                  "text-2xs font-t3-semibold",
+                  selected
+                    ? selectedThreadRowColors.foregroundClassName
+                    : "text-adaptive-indigo-600-300",
+                )}
+              >
+                <T context="project orchestrator role">Orchestrator</T>
+              </Text>
+            </View>
+          ) : null}
+          {orchestratorMutedRow ? (
+            <SymbolView
+              name="eye.slash"
+              size={11}
+              tintColorClassName={
+                selected
+                  ? selectedThreadRowColors.mutedIconTintClassName
+                  : rowAppearance.mutedIconTintClassName
+              }
+              type="monochrome"
+            />
+          ) : null}
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           {pinnedRow ? (
             <SymbolView
@@ -1638,7 +1818,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           </View>
         ) : null}
       </View>
-    </>
+    </View>
   );
 
   const fadedCardContent = recede ? (
@@ -1701,9 +1881,21 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
             "min-h-[44px] flex-row items-center gap-2 py-2",
             sidebarPane && "px-3",
+            indentedRow && "pl-8",
           )}
         >
-          {props.project ? (
+          {isOrchestratorRow ? (
+            <SymbolView
+              name="flowchart"
+              size={Math.max(14, Math.round(projectIconSize * 0.8))}
+              tintColorClassName={
+                selected
+                  ? selectedThreadRowColors.iconTintClassName
+                  : "accent-adaptive-indigo-600-300"
+              }
+              type="monochrome"
+            />
+          ) : props.project ? (
             <View className="opacity-40">
               <ProjectFavicon
                 environmentId={thread.environmentId}
@@ -1751,6 +1943,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
           </View>
+          {orchestratorMutedRow ? (
+            <SymbolView
+              name="eye.slash"
+              size={11}
+              tintColorClassName={
+                selected
+                  ? selectedThreadRowColors.mutedIconTintClassName
+                  : rowAppearance.mutedIconTintClassName
+              }
+              type="monochrome"
+            />
+          ) : null}
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           <Text
             className={cn(

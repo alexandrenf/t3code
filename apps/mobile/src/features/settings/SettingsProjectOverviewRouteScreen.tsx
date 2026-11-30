@@ -39,6 +39,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+import { ListRow } from "../../components/ui/ListRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
@@ -144,6 +145,7 @@ function ProjectOverviewContent(props: {
   readonly onProjectRemoved: (projectKey: string | null) => void;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
   const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
   const representative = props.members[0]!;
   const displayName = deriveProjectGroupLabel({
@@ -372,6 +374,17 @@ function ProjectOverviewContent(props: {
             ) : null}
           </View>
         </View>
+        <ListRow
+          icon="doc.text"
+          label={gt("Instructions")}
+          description={gt("Project instructions and pinned context")}
+          onPress={() =>
+            navigation.navigate("SettingsProjectInstructions", {
+              environmentId: String(representative.environmentId),
+              projectId: String(representative.id),
+            })
+          }
+        />
       </SettingsSection>
 
       {canOrganize ? (

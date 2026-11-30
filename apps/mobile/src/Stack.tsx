@@ -69,6 +69,7 @@ import { GitConfirmSheet } from "./features/threads/git/GitConfirmSheet";
 import { GitOverviewSheet } from "./features/threads/git/GitOverviewSheet";
 import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSheet";
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
+import { ProjectWorkersSheet } from "./features/threads/ProjectWorkersSheet";
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
@@ -136,6 +137,7 @@ import {
   SettingsOpenSourceLicensesRouteScreen,
 } from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
+import { SettingsProjectInstructionsRouteScreen } from "./features/settings/SettingsProjectInstructionsRouteScreen";
 import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
@@ -191,6 +193,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsOrganization: msg("General"),
   SettingsLanguage: msg("Language"),
   SettingsProjectOverview: msg("Projects"),
+  SettingsProjectInstructions: msg("Instructions"),
   SettingsKeyboard: msg("Keyboard"),
   SettingsVoice: msg("Voice"),
   SettingsFollowUp: msg("Chat", { $context: "noun, settings page title" }),
@@ -348,6 +351,11 @@ const SETTINGS_SCREENS = {
   SettingsProjectOverview: createNativeStackScreen({
     screen: SettingsProjectOverviewRouteScreen,
     linking: "settings/project",
+    options: settingsPage(),
+  }),
+  SettingsProjectInstructions: createNativeStackScreen({
+    screen: SettingsProjectInstructionsRouteScreen,
+    linking: "settings/project/instructions",
     options: settingsPage(),
   }),
   SettingsKeyboard: createNativeStackScreen({
@@ -803,6 +811,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadAgents: createNativeStackScreen({
       screen: ThreadAgentsSheet,
       options: sheetRoute({ detent: 0.5, androidMaxDetent: 0.9 }),
+    }),
+    ProjectWorkers: createNativeStackScreen({
+      screen: ProjectWorkersSheet,
+      options: sheetRoute({ detent: 0.55, androidMaxDetent: 0.9 }),
     }),
     LinkedThread: createNativeStackScreen({
       screen: LinkedThreadSheet,
