@@ -131,6 +131,8 @@ function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
   findThread: ProjectionStore.ProjectionStoreV2["Service"]["findThread"] = () =>
     Effect.succeed(null),
+  listManagedWorkers: ProjectionStore.ProjectionStoreV2["Service"]["listManagedWorkers"] = () =>
+    Effect.die("unused listManagedWorkers"),
 ) {
   return Layer.succeed(
     ProjectionStore.ProjectionStoreV2,
@@ -155,7 +157,7 @@ function layerProjectionStore(
       getThread: () => Effect.die("unused getThread"),
       findThread,
       getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
-      listManagedWorkers: () => Effect.die("unused listManagedWorkers"),
+      listManagedWorkers,
       listActiveOrchestratorThreadIds: () => Effect.die("unused listActiveOrchestratorThreadIds"),
       listProjectOrchestratorThreads: () => Effect.die("unused listProjectOrchestratorThreads"),
       getLatestTerminalRun: () => Effect.die("unused getLatestTerminalRun"),
@@ -532,6 +534,24 @@ it.effect("steers with project role/instructions appContext alongside MCP app co
                 role: "orchestrator",
                 managedByThreadId: null,
               } as never),
+            (orchestratorId) => {
+              assert.equal(orchestratorId, threadId);
+              return Effect.succeed([
+                {
+                  ...projection.thread,
+                  id: ThreadId.make("thread:managed-worker-1"),
+                  title: "Rate limit track",
+                  role: "worker",
+                  managedByThreadId: threadId,
+                  branch: "feat/rate-limit",
+                  archivedAt: null,
+                  settledAt: null,
+                  settledOverride: null,
+                  snoozedUntil: null,
+                  orchestratorMuted: false,
+                } as never,
+              ]);
+            },
           ),
           layerSessions(sessionId, runtime),
           Layer.mock(EventSink.EventSinkV2)({}),
@@ -554,6 +574,8 @@ it.effect("steers with project role/instructions appContext alongside MCP app co
           get: () =>
             Effect.succeedSome({
               projectId: projection.thread.projectId,
+              title: "Payments Platform",
+              workspaceRoot: "/tmp/payments",
               instructions: "Updated mid-turn rule.",
               pinnedContext: [],
             } as never),
@@ -577,9 +599,129 @@ it.effect("steers with project role/instructions appContext alongside MCP app co
       steered[0]?.appContext?.map((entry) => ({ key: entry.key, kind: entry.kind })),
       [
         { key: "t3_project_orchestrator_role", kind: "application" },
+        { key: "t3_project_orchestrator_state", kind: "application" },
         { key: "t3_project_instructions_01", kind: "application" },
         { key: "mcp_app_turn-item_call-2", kind: undefined },
       ],
     );
+    const stateEntry = steered[0]?.appContext?.find(
+      (entry) => entry.key === "t3_project_orchestrator_state",
+    );
+    assert.isDefined(stateEntry);
+    assert.include(stateEntry!.text, `id: ${projection.thread.projectId}`);
+    assert.include(stateEntry!.text, "root: /tmp/payments");
+    assert.include(stateEntry!.text, "Rate limit track");
+    assert.include(stateEntry!.text, "feat/rate-limit");
   }),
+);
+
+it.effect(
+  "does not query listManagedWorkers or attach t3_project_orchestrator_state when steering standard or worker threads",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      for (const role of ["standard", "worker"] as const) {
+        const threadId = ThreadId.make(`thread:steer-non-orch-${role}`);
+        const sessionId = ProviderSessionId.make(`provider-session:steer-non-orch-${role}`);
+        const providerTurnId = ProviderTurnId.make(`provider-turn:steer-non-orch-${role}`);
+        const attemptId = RunAttemptId.make(`run-attempt:steer-non-orch-${role}`);
+        const providerThread = {
+          id: ProviderThreadId.make(`provider-thread:steer-non-orch-${role}`),
+          driver,
+          providerInstanceId,
+          providerSessionId: sessionId,
+        } as OrchestrationV2ProviderThread;
+        const projection = makeProjection({
+          now,
+          threadId,
+          providerThread,
+          providerTurnId,
+          attemptId,
+        });
+        const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+        let listCalls = 0;
+        const runtime = {
+          instanceId: providerInstanceId,
+          driver,
+          providerSessionId: sessionId,
+          steerTurn: (input: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+            Effect.sync(() => void steered.push(input)),
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        const layerControl = ProviderTurnControlService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerProjectionStore(
+                () =>
+                  Effect.succeed({
+                    providerThread,
+                    providerTurn: projection.providerTurns[0],
+                    attempt: projection.attempts[0],
+                    message: {
+                      id: MessageId.make(`message:steer-${role}`),
+                      text: "Keep going.",
+                      attachments: [],
+                      createdBy: "user",
+                      creationSource: "web",
+                    } as unknown as NonNullable<
+                      ProjectionStore.ProjectionProviderControlContext["message"]
+                    >,
+                    run: {
+                      id: RunId.make(`run:steer-${role}`),
+                      status: "running",
+                      activeAttemptId: attemptId,
+                    } as OrchestrationV2Run,
+                  }),
+                () =>
+                  Effect.succeed({
+                    ...projection.thread,
+                    role,
+                    managedByThreadId:
+                      role === "worker" ? ThreadId.make("thread:parent-orch") : null,
+                  } as never),
+                () => {
+                  listCalls += 1;
+                  return Effect.die("non-orchestrator steer must not call listManagedWorkers");
+                },
+              ),
+              layerSessions(sessionId, runtime),
+              Layer.mock(EventSink.EventSinkV2)({}),
+              Layer.mock(McpAppModelContext.McpAppModelContext)({
+                forThread: () => Effect.succeed([]),
+              }),
+            ),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              get: () =>
+                Effect.succeedSome({
+                  projectId: projection.thread.projectId,
+                  title: "Payments Platform",
+                  workspaceRoot: "/tmp/payments",
+                  instructions: null,
+                  pinnedContext: [],
+                } as never),
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+          yield* control.steer({
+            threadId,
+            providerSessionId: sessionId,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            messageId: MessageId.make(`message:steer-${role}`),
+          });
+        }).pipe(Effect.provide(layerControl));
+
+        assert.equal(listCalls, 0);
+        assert.equal(steered.length, 1);
+        assert.isFalse(
+          (steered[0]?.appContext ?? []).some(
+            (entry) => entry.key === "t3_project_orchestrator_state",
+          ),
+        );
+      }
+    }),
 );

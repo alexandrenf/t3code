@@ -4,6 +4,7 @@ import { useGT, useMessages } from "gt-react";
 import { isOrchestratorThread } from "@t3tools/client-runtime/project-orchestrator";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { ChildThreadQuestions } from "./chat/ChildThreadQuestions";
+import { OrchestratorEmptyState } from "./chat/OrchestratorEmptyState";
 import { OrchestratorWorkerBoard } from "./chat/OrchestratorWorkerBoard";
 import {
   draftRuntimeModeLimitsInstance,
@@ -3248,6 +3249,48 @@ export default function ChatView(props: ChatViewProps) {
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
+  const sendOrchestratorPrompt = (prompt: string) => {
+    if (!canOperateThread) return;
+    const composer = composerRef.current;
+    if (!composer) return;
+    const sendContext = composer.getSendContext();
+    void onSend(undefined, "auto", "foreground", undefined, {
+      prompt,
+      sendContext: {
+        ...sendContext,
+        prompt,
+        images: [],
+        files: [],
+        terminalContexts: [],
+        previewAnnotations: [],
+        reviewComments: [],
+        threadContexts: [],
+        environmentContexts: [],
+        multipleModelSelections: null,
+      },
+    });
+  };
+  const sendOrchestratorPromptStable = useStableCallback(sendOrchestratorPrompt);
+  const prefillOrchestratorPrompt = (prompt: string) => {
+    if (!canOperateThread) return;
+    const composer = composerRef.current;
+    if (!composer) return;
+    const currentDraft = composer.getSendContext().prompt;
+    if (currentDraft.includes(prompt.trim())) {
+      scheduleComposerFocusStable();
+      return;
+    }
+    if (!composer.insertTextAtEnd(prompt, { ensureLeadingBoundary: true })) {
+      toastManager.add({
+        type: "error",
+        title: gt("Unable to add to chat"),
+        description: gt("The composer is busy; try again once it is ready."),
+      });
+      return;
+    }
+    scheduleComposerFocusStable();
+  };
+  const prefillOrchestratorPromptStable = useStableCallback(prefillOrchestratorPrompt);
   const onComposerResumeStable = useStableCallback(onResume);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
@@ -3795,6 +3838,26 @@ export default function ChatView(props: ChatViewProps) {
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                  emptyState={
+                    !embedded &&
+                    isServerThread &&
+                    activeThreadRef !== null &&
+                    isOrchestratorThread(activeThreadShell) &&
+                    sideThreadKind === null &&
+                    parentThreadLink === null ? (
+                      <OrchestratorEmptyState
+                        orchestratorRef={activeThreadRef}
+                        projectTitle={activeProject?.title}
+                        canOperate={canOperateThread}
+                        isSending={isSendBusy || isResuming}
+                        onSendPrompt={sendOrchestratorPromptStable}
+                        onPrefillPrompt={prefillOrchestratorPromptStable}
+                        {...(activeLogicalProjectKey
+                          ? { onOpenProjectInstructions: handleOpenProjectInstructionsStable }
+                          : {})}
+                      />
+                    ) : undefined
+                  }
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   {...(threadHistoryControls === undefined

@@ -3,6 +3,7 @@ import {
   isOrchestratorThread,
 } from "@t3tools/client-runtime/project-orchestrator";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { OrchestratorEmptyState } from "./OrchestratorEmptyState";
 import { ManagedByOrchestratorBar, OrchestratorWorkerStrip } from "./OrchestratorWorkerStrip";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -1466,6 +1467,45 @@ function ThreadDetailBody(
     });
   };
 
+  const [sendingOrchestratorPrompt, setSendingOrchestratorPrompt] = useState(false);
+  const handleSendOrchestratorPrompt = async (prompt: string) => {
+    if (sendingOrchestratorPrompt || !props.canOperateThread) return;
+    const scope = threadScope.current.signal;
+    setSendingOrchestratorPrompt(true);
+    const sent = await settlePromise(() => props.onSendCommand(prompt));
+    if (!scope.aborted) {
+      setSendingOrchestratorPrompt(false);
+    }
+    if (AsyncResult.isFailure(sent)) {
+      const error = squashAtomCommandFailure(sent);
+      Dialog.alert(gt("Could not send message"), errorDisplayMessage(error, m) ?? gt("Try again."));
+      return;
+    }
+    if (sent.value !== null && !scope.aborted) {
+      clearUsageLimitsFor(selectedThreadKey);
+      composerEditorRef.current?.blur();
+    }
+  };
+
+  const handlePrefillOrchestratorPrompt = (prompt: string) => {
+    if (!props.canOperateThread) return;
+    props.onChangeDraftMessage(prompt);
+    requestAnimationFrame(() => {
+      if (threadScope.current.signal.aborted) return;
+      composerEditorRef.current?.focus();
+      composerEditorRef.current?.setSelection({ start: prompt.length, end: prompt.length });
+    });
+  };
+
+  const showOrchestratorEmptyState =
+    !props.draftMode &&
+    isOrchestratorThread(props.selectedThread) &&
+    props.selectedThreadFeed.length === 0 &&
+    props.queuedMessages.length === 0 &&
+    !props.activeThreadBusy &&
+    props.creationState === null &&
+    !props.historyControls?.hasMoreHistory;
+
   const handleScrollToEnd = () => {
     void Haptics.selectionAsync();
     void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false }).catch(() => {
@@ -1599,6 +1639,26 @@ function ThreadDetailBody(
                   skills={selectedProviderSkills}
                   onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                   onUseArtifactTemplate={handleUseArtifactTemplate}
+                  renderEmptyState={
+                    showOrchestratorEmptyState
+                      ? ({ topInset, bottomInset, horizontalPadding }) => (
+                          <OrchestratorEmptyState
+                            orchestratorRef={{
+                              environmentId: props.environmentId,
+                              threadId: props.selectedThread.id,
+                            }}
+                            projectId={props.selectedThread.projectId}
+                            canOperate={props.canOperateThread && !composerSlotHidden}
+                            isSending={sendingOrchestratorPrompt}
+                            onSendPrompt={handleSendOrchestratorPrompt}
+                            onPrefillPrompt={handlePrefillOrchestratorPrompt}
+                            topInset={topInset}
+                            bottomInset={bottomInset}
+                            horizontalPadding={horizontalPadding}
+                          />
+                        )
+                      : undefined
+                  }
                 />
               </ColumnWidth>
             </WorkspaceMutationIdProvider>

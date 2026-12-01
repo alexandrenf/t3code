@@ -85,6 +85,142 @@ export class RuntimePolicyV2 extends Context.Service<RuntimePolicyV2, RuntimePol
   "t3/orchestration-v2/RuntimePolicy/RuntimePolicyV2",
 ) {}
 
+export interface ProjectOrchestratorStateWorker {
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly branch: string | null;
+  readonly status: string;
+  readonly muted: boolean;
+}
+
+export interface ProjectOrchestratorState {
+  readonly projectId: ProjectId;
+  readonly projectTitle: string;
+  readonly workspaceRoot: string;
+  readonly hasInstructions: boolean;
+  readonly pinnedContextCount: number;
+  readonly workers: ReadonlyArray<ProjectOrchestratorStateWorker>;
+}
+
+const ORCHESTRATOR_STATE_MAX_WORKERS = 20;
+const ORCHESTRATOR_STATE_MAX_BYTES = 2_400;
+const ORCHESTRATOR_STATE_LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
+const ORCHESTRATOR_STATE_CLOSING_TAG = /<\/(project_orchestrator_state|t3_project_)/gi;
+const utf8Encoder = new TextEncoder();
+
+const utf8ByteLength = (value: string) => utf8Encoder.encode(value).length;
+
+function sanitizeOrchestratorStateField(value: string, maxChars: number, fallback: string): string {
+  const singleLine = value
+    .replaceAll(ORCHESTRATOR_STATE_LINE_BREAKING, " ")
+    .replaceAll(/\s+/g, " ")
+    .trim();
+  const escaped = singleLine.replaceAll(ORCHESTRATOR_STATE_CLOSING_TAG, "<\\/$1");
+  if (escaped.length === 0) return fallback;
+  const chars = Array.from(escaped);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : escaped;
+}
+
+function orchestratorWorkerStatus(
+  worker: Pick<
+    OrchestrationV2AppThread,
+    "archivedAt" | "settledAt" | "settledOverride" | "snoozedUntil"
+  >,
+): string {
+  if (worker.archivedAt !== null) return "archived";
+  if (
+    worker.settledOverride === "settled" ||
+    (worker.settledOverride !== "active" && worker.settledAt !== null)
+  ) {
+    return "settled";
+  }
+  if (worker.snoozedUntil != null) return "snoozed";
+  return "active";
+}
+
+export function buildProjectOrchestratorState(input: {
+  readonly projectId: ProjectId;
+  readonly project:
+    | {
+        readonly title?: string | undefined;
+        readonly workspaceRoot?: string | undefined;
+        readonly instructions?: string | null | undefined;
+        readonly pinnedContext?: ReadonlyArray<ProjectPinnedContextEntry> | undefined;
+      }
+    | undefined;
+  readonly fallbackWorkspaceRoot?: string | null | undefined;
+  readonly workers: ReadonlyArray<OrchestrationV2AppThread>;
+}): ProjectOrchestratorState {
+  const instructions = input.project?.instructions?.trim() ?? "";
+  return {
+    projectId: input.projectId,
+    projectTitle: input.project?.title ?? "",
+    workspaceRoot: input.project?.workspaceRoot ?? input.fallbackWorkspaceRoot ?? "",
+    hasInstructions: instructions.length > 0,
+    pinnedContextCount: input.project?.pinnedContext?.length ?? 0,
+    workers: input.workers.map((worker) => ({
+      id: worker.id,
+      title: worker.title,
+      branch: worker.branch,
+      status: orchestratorWorkerStatus(worker),
+      muted: worker.orchestratorMuted === true,
+    })),
+  };
+}
+
+export function formatProjectOrchestratorState(state: ProjectOrchestratorState): string {
+  const projectTitle = sanitizeOrchestratorStateField(state.projectTitle, 80, "Project");
+  const projectId = sanitizeOrchestratorStateField(state.projectId, 80, "unknown");
+  const workspaceRoot = sanitizeOrchestratorStateField(state.workspaceRoot, 200, "(unknown)");
+  const totalWorkers = state.workers.length;
+  const head = [
+    "<project_orchestrator_state>",
+    `Project: ${projectTitle} (id: ${projectId}, root: ${workspaceRoot})`,
+    `Context: instructions=${state.hasInstructions ? "yes" : "no"}, pinned=${state.pinnedContextCount}`,
+    totalWorkers === 0 ? "Managed workers (0): none" : `Managed workers (${totalWorkers}):`,
+  ];
+  const tail = "</project_orchestrator_state>";
+  const shown: Array<string> = [];
+  const cap = Math.min(totalWorkers, ORCHESTRATOR_STATE_MAX_WORKERS);
+  let usedBytes = utf8ByteLength([...head, tail].join("\n"));
+
+  for (let index = 0; index < cap; index += 1) {
+    const worker = state.workers[index]!;
+    const title = sanitizeOrchestratorStateField(worker.title, 80, worker.id);
+    const id = sanitizeOrchestratorStateField(worker.id, 80, "unknown");
+    const branch =
+      worker.branch === null ? null : sanitizeOrchestratorStateField(worker.branch, 64, "");
+    const status = sanitizeOrchestratorStateField(worker.status, 32, "active");
+    const details = [
+      `id: ${id}`,
+      ...(branch !== null && branch.length > 0 ? [`branch: ${branch}`] : []),
+      `status: ${status}`,
+      ...(worker.muted ? ["muted"] : []),
+    ].join(", ");
+    const line = `- ${title} (${details})`;
+    const remainingIfAdded = totalWorkers - (index + 1);
+    const overflowReserve =
+      remainingIfAdded > 0
+        ? utf8ByteLength(`\n(...${remainingIfAdded} more; call t3_thread_list)`)
+        : 0;
+    const addedBytes = utf8ByteLength(`\n${line}`);
+    if (usedBytes + addedBytes + overflowReserve >= ORCHESTRATOR_STATE_MAX_BYTES) {
+      break;
+    }
+    shown.push(line);
+    usedBytes += addedBytes;
+  }
+
+  const hidden = totalWorkers - shown.length;
+  const lines = [
+    ...head,
+    ...shown,
+    ...(hidden > 0 ? [`(...${hidden} more; call t3_thread_list)`] : []),
+    tail,
+  ];
+  return lines.join("\n");
+}
+
 export function buildProjectAppContext(input: {
   readonly thread: Pick<OrchestrationV2AppThread, "role" | "managedByThreadId">;
   readonly project:
@@ -93,6 +229,7 @@ export function buildProjectAppContext(input: {
         readonly pinnedContext?: ReadonlyArray<ProjectPinnedContextEntry> | undefined;
       }
     | undefined;
+  readonly orchestratorState?: ProjectOrchestratorState | undefined;
 }): ReadonlyArray<ProviderAdapter.ProviderAdapterV2AppContextEntry> {
   const entries: Array<ProviderAdapter.ProviderAdapterV2AppContextEntry> = [];
   if (input.thread.role === "orchestrator") {
@@ -101,6 +238,13 @@ export function buildProjectAppContext(input: {
       text: T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
       kind: "application",
     });
+    if (input.orchestratorState !== undefined) {
+      entries.push({
+        key: "t3_project_orchestrator_state",
+        text: formatProjectOrchestratorState(input.orchestratorState),
+        kind: "application",
+      });
+    }
   } else if (input.thread.role === "worker" || input.thread.managedByThreadId != null) {
     entries.push({
       key: "t3_managed_worker_role",

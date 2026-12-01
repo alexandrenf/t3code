@@ -484,6 +484,13 @@ function makeLocalCommandHarness(input: {
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
+  readonly allowRootRun?: boolean;
+  readonly freshContext?: boolean;
+  readonly threadRole?: "standard" | "orchestrator" | "worker";
+  readonly managedByThreadId?: ThreadId | null;
+  readonly projectTitle?: string;
+  readonly projectInstructions?: string | null;
+  readonly managedWorkers?: ReadonlyArray<OrchestrationV2ThreadProjection["thread"]>;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -546,6 +553,7 @@ function makeLocalCommandHarness(input: {
   const messageId = MessageId.make("message-native-account-command");
   const run: OrchestrationV2ThreadProjection["runs"][number] = {
     ...(input.manualContinuation ? { manualContinuationOfRunId: RunId.make("stopped-run") } : {}),
+    ...(input.freshContext ? { freshContext: true } : {}),
     id: runId,
     threadId,
     ordinal: 2,
@@ -601,6 +609,10 @@ function makeLocalCommandHarness(input: {
       id: threadId,
       activeProviderThreadId: providerThreadId,
       projectId: ProjectId.make("project-native-account-command"),
+      ...(input.threadRole === undefined ? {} : { role: input.threadRole }),
+      ...(input.managedByThreadId === undefined
+        ? {}
+        : { managedByThreadId: input.managedByThreadId }),
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: input.worktreePath === undefined ? null : "feature/restore",
@@ -1216,7 +1228,9 @@ function makeLocalCommandHarness(input: {
                     ),
                   ),
                 )
-              : input.failReadsAfterRunning === true || input.previousTurn !== undefined
+              : input.failReadsAfterRunning === true ||
+                  input.previousTurn !== undefined ||
+                  input.allowRootRun === true
                 ? Effect.succeed({
                     driver: providerThread.driver,
                     providerSession,
@@ -1238,7 +1252,9 @@ function makeLocalCommandHarness(input: {
             } as never)
           : runInput.session.startTurn(runInput as never)
         ).pipe(Effect.orDie)
-      : input.failReadsAfterRunning === true || input.previousTurn !== undefined
+      : input.failReadsAfterRunning === true ||
+          input.previousTurn !== undefined ||
+          input.allowRootRun === true
         ? Effect.suspend(() =>
             providerBusy ? Effect.die("The previous provider turn is still running.") : Effect.void,
           )
@@ -1351,6 +1367,9 @@ function makeLocalCommandHarness(input: {
       projection.runs.find((candidate) => candidate.id === id),
     ),
   );
+  const listManagedWorkers = vi.fn<ProjectionStore.ProjectionStoreV2Shape["listManagedWorkers"]>(
+    () => Effect.succeed(input.managedWorkers ?? []),
+  );
   const recreatedBeforeDispatch = { pending: input.recreatedBeforeDispatch === true };
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
@@ -1402,7 +1421,10 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
             Effect.succeedSome({
+              title: input.projectTitle ?? "Core App",
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
+              instructions: input.projectInstructions ?? null,
+              pinnedContext: [],
             } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -1411,6 +1433,7 @@ function makeLocalCommandHarness(input: {
           getTurnStartContext,
           getRuntimeRecoveryProjection,
           getRun,
+          listManagedWorkers,
           getTurnStartHistory: () =>
             input.sideChat !== undefined || input.previousTurn !== undefined
               ? Effect.succeed([])
@@ -1458,6 +1481,7 @@ function makeLocalCommandHarness(input: {
     getTurnStartContext,
     getRuntimeRecoveryProjection,
     getRun,
+    listManagedWorkers,
     setProjection: (next: OrchestrationV2ThreadProjection) => {
       projection = next;
     },
@@ -3591,4 +3615,82 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
+);
+
+effectIt.effect(
+  "injects t3_project_orchestrator_state with active managed workers on orchestrator turns including fresh-session rollover",
+  () =>
+    Effect.gen(function* () {
+      const worker = {
+        id: ThreadId.make("thread:managed-worker-rollover"),
+        projectId: ProjectId.make("project-native-account-command"),
+        title: "API v2 migration",
+        role: "worker" as const,
+        managedByThreadId: ThreadId.make("thread-native-account-command"),
+        orchestratorMuted: true,
+        branch: "feat/api-v2",
+        worktreePath: "/tmp/orch-project/.worktrees/api-v2",
+        archivedAt: null,
+        settledAt: null,
+        settledOverride: null,
+        snoozedUntil: null,
+        deletedAt: null,
+      } as OrchestrationV2ThreadProjection["thread"];
+      const harness = makeLocalCommandHarness({
+        text: "Review active tracks.",
+        allowRootRun: true,
+        freshContext: true,
+        threadRole: "orchestrator",
+        projectTitle: "Orchestrated Repo",
+        workspaceRoot: "/tmp/orch-project",
+        projectInstructions: "Always run vp run typecheck.",
+        managedWorkers: [worker],
+      });
+
+      yield* harness.start;
+
+      expect(harness.listManagedWorkers).toHaveBeenCalledExactlyOnceWith(
+        ThreadId.make("thread-native-account-command"),
+      );
+      const startInput = harness.startRootRun.mock.calls[0]?.[0];
+      expect(startInput?.projectAppContext?.map((entry) => entry.key)).toEqual([
+        "t3_project_orchestrator_role",
+        "t3_project_orchestrator_state",
+        "t3_project_instructions_01",
+      ]);
+      const stateEntry = startInput?.projectAppContext?.find(
+        (entry) => entry.key === "t3_project_orchestrator_state",
+      );
+      expect(stateEntry?.kind).toBe("application");
+      expect(stateEntry?.text).toContain("id: project-native-account-command");
+      expect(stateEntry?.text).toContain("root: /tmp/orch-project");
+      expect(stateEntry?.text).toContain("API v2 migration");
+      expect(stateEntry?.text).toContain("feat/api-v2");
+      expect(stateEntry?.text).toContain("muted");
+    }),
+);
+
+effectIt.effect.each(["standard", "worker"] as const)(
+  "omits t3_project_orchestrator_state and skips listManagedWorkers for %s threads",
+  (role) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Implement fix.",
+        allowRootRun: true,
+        threadRole: role,
+        managedByThreadId: role === "worker" ? ThreadId.make("thread:parent-orch") : null,
+      });
+
+      yield* harness.start;
+
+      expect(harness.listManagedWorkers).not.toHaveBeenCalled();
+      const startInput = harness.startRootRun.mock.calls[0]?.[0];
+      const keys = startInput?.projectAppContext?.map((entry) => entry.key) ?? [];
+      expect(keys).not.toContain("t3_project_orchestrator_state");
+      if (role === "worker") {
+        expect(keys).toEqual(["t3_managed_worker_role"]);
+      } else {
+        expect(keys).toEqual([]);
+      }
+    }),
 );

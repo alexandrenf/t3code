@@ -3,7 +3,9 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  T3_CODE_MANAGED_WORKER_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
@@ -96,5 +98,56 @@ describe("T3 device instructions", () => {
       "Again.",
     );
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "## T3 Code devices");
+  });
+});
+
+describe("Project Orchestrator and managed worker instructions", () => {
+  const utf8Bytes = (value: string) => new TextEncoder().encode(value).length;
+
+  it("keeps Project Orchestrator instructions under Codex's 3,600-byte budget with core guidance", () => {
+    assert.isBelow(utf8Bytes(T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS), 3_600);
+    for (const phrase of [
+      "override",
+      "t3_thread_launch",
+      "workspaceStrategy",
+      "managed: false",
+      "delegate_task",
+      "t3_thread_list({ managedByCurrentThread: true })",
+      "orchestratorMuted: true",
+      "includeMuted: false",
+      "t3_project_read",
+      "pull_request_list",
+      "list_issues",
+      "t3_thread_send",
+      "non-overlapping",
+      "t3_report_to_orchestrator",
+      "t3_thread_wait",
+      "t3_thread_read",
+      "creator-verifier",
+      "ci_logs",
+      "pull_request_read",
+      't3_pending_request(action: "read")',
+      'action: "respond"',
+      "t3_thread_manage",
+      "t3_project_update",
+      "`link`",
+    ]) {
+      assert.include(T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS, phrase);
+    }
+  });
+
+  it("keeps managed worker instructions under 1,000 bytes with scope, escalation, and handoff rules", () => {
+    assert.isBelow(utf8Bytes(T3_CODE_MANAGED_WORKER_INSTRUCTIONS), 1_000);
+    for (const phrase of [
+      "sibling workers",
+      "t3_report_to_orchestrator({ message, urgency })",
+      '"blocked"',
+      '"needs_decision"',
+      '"info"',
+      "Do not spam routine progress",
+      "Changes, Files, Verification, and Risks/Blockers",
+    ]) {
+      assert.include(T3_CODE_MANAGED_WORKER_INSTRUCTIONS, phrase);
+    }
   });
 });

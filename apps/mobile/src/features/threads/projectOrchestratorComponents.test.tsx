@@ -456,11 +456,16 @@ vi.mock("../../state/use-composer-drafts", () => {
   };
 });
 
+import {
+  buildOrchestratorInitPrompt,
+  ORCHESTRATOR_PLAYBOOKS,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { composerAttachmentUploadsAtom } from "../../state/composer-attachment-uploads";
 import { questionAttachmentPreparationAtom } from "../../state/question-attachments";
 import { questionAttachmentDraftsAtom } from "../../state/use-composer-drafts";
 import { SettingsProjectInstructionsRouteScreen } from "../settings/SettingsProjectInstructionsRouteScreen";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { OrchestratorEmptyState } from "./OrchestratorEmptyState";
 import { ManagedByOrchestratorBar, OrchestratorWorkerStrip } from "./OrchestratorWorkerStrip";
 import { ProjectWorkersSheet } from "./ProjectWorkersSheet";
 
@@ -1329,6 +1334,214 @@ describe("SettingsProjectInstructionsRouteScreen", () => {
       );
       expect(rendered.container.textContent).toContain("Failed to load details");
       expect(rendered.container.textContent).not.toContain("No pinned context entries yet.");
+    }
+  });
+});
+
+describe("OrchestratorEmptyState", () => {
+  it("renders Initialize orchestrator on an empty board and fires onSendPrompt with the init prompt", async () => {
+    harness.threads = [];
+    harness.keyboardHeight = 0;
+    const onSendPrompt = vi.fn();
+    const onPrefillPrompt = vi.fn();
+
+    using rendered = renderElement(
+      <OrchestratorEmptyState
+        orchestratorRef={{ environmentId, threadId: orchestratorId }}
+        projectId={projectId}
+        projectTitle="T3 Code"
+        canOperate
+        onSendPrompt={onSendPrompt}
+        onPrefillPrompt={onPrefillPrompt}
+      />,
+    );
+
+    expect(rendered.container.textContent).toContain("T3 Code Orchestrator");
+    expect(rendered.container.textContent).toContain(
+      "Coordinates parallel worktree workers, tracks PRs and CI, and keeps project context synced.",
+    );
+
+    const scrollView = rendered.container.querySelector('[data-rn="ScrollView"]');
+    expect(scrollView?.getAttribute("data-keyboard-persist-taps")).toBe("handled");
+
+    const initButton = rendered.container.querySelector(
+      'button[aria-label="Initialize orchestrator"]',
+    ) as HTMLButtonElement | null;
+    expect(initButton).not.toBeNull();
+    expect(initButton?.textContent).toContain("Initialize orchestrator");
+    expect(initButton?.getAttribute("data-classname")).toContain("min-h-11");
+    expect(initButton?.disabled).toBe(false);
+
+    await act(async () => initButton!.click());
+
+    expect(onSendPrompt).toHaveBeenCalledTimes(1);
+    expect(onSendPrompt).toHaveBeenCalledWith(
+      buildOrchestratorInitPrompt({ projectTitle: "T3 Code", activeWorkerCount: 0 }),
+    );
+    expect(onPrefillPrompt).not.toHaveBeenCalled();
+  });
+
+  it("renders Brief on 2 active workers when managed workers exist and sends the active-board prompt", async () => {
+    harness.threads = [
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: workerId,
+        title: "Worker One",
+        managedByThreadId: orchestratorId,
+      }),
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: ThreadId.make("worker-2"),
+        title: "Worker Two",
+        managedByThreadId: orchestratorId,
+      }),
+    ];
+    const onSendPrompt = vi.fn();
+    const onPrefillPrompt = vi.fn();
+
+    using rendered = renderElement(
+      <OrchestratorEmptyState
+        orchestratorRef={{ environmentId, threadId: orchestratorId }}
+        projectId={projectId}
+        projectTitle={null}
+        canOperate
+        onSendPrompt={onSendPrompt}
+        onPrefillPrompt={onPrefillPrompt}
+      />,
+    );
+
+    expect(rendered.container.textContent).toContain("Project Orchestrator");
+
+    const briefButton = rendered.container.querySelector(
+      'button[aria-label="Brief on 2 active workers"]',
+    ) as HTMLButtonElement | null;
+    expect(briefButton).not.toBeNull();
+    expect(briefButton?.textContent).toContain("Brief on 2 active workers");
+
+    await act(async () => briefButton!.click());
+
+    expect(onSendPrompt).toHaveBeenCalledTimes(1);
+    expect(onSendPrompt).toHaveBeenCalledWith(
+      buildOrchestratorInitPrompt({ projectTitle: null, activeWorkerCount: 2 }),
+    );
+  });
+
+  it("prefills Plan & delegate a feature and sends Triage open PRs & CI, Board briefing & unblock, and Draft project instructions", async () => {
+    harness.threads = [];
+    const onSendPrompt = vi.fn();
+    const onPrefillPrompt = vi.fn();
+
+    using rendered = renderElement(
+      <OrchestratorEmptyState
+        orchestratorRef={{ environmentId, threadId: orchestratorId }}
+        projectId={projectId}
+        projectTitle="T3 Code"
+        canOperate
+        onSendPrompt={onSendPrompt}
+        onPrefillPrompt={onPrefillPrompt}
+      />,
+    );
+
+    const planButton = rendered.container.querySelector(
+      'button[aria-label="Plan & delegate a feature"]',
+    ) as HTMLButtonElement | null;
+    const triageButton = rendered.container.querySelector(
+      'button[aria-label="Triage open PRs & CI"]',
+    ) as HTMLButtonElement | null;
+    const auditButton = rendered.container.querySelector(
+      'button[aria-label="Board briefing & unblock"]',
+    ) as HTMLButtonElement | null;
+    const draftButton = rendered.container.querySelector(
+      'button[aria-label="Draft project instructions"]',
+    ) as HTMLButtonElement | null;
+
+    expect(planButton).not.toBeNull();
+    expect(triageButton).not.toBeNull();
+    expect(auditButton).not.toBeNull();
+    expect(draftButton).not.toBeNull();
+
+    for (const button of [planButton!, triageButton!, auditButton!, draftButton!]) {
+      expect(button.getAttribute("data-classname")).toContain("min-h-11");
+      expect(button.getAttribute("data-classname")).toContain("border-border-subtle");
+      expect(button.getAttribute("data-classname")).toContain("bg-subtle");
+    }
+
+    await act(async () => planButton!.click());
+    expect(onPrefillPrompt).toHaveBeenCalledTimes(1);
+    expect(onPrefillPrompt).toHaveBeenCalledWith(
+      ORCHESTRATOR_PLAYBOOKS.find((playbook) => playbook.id === "plan-and-delegate")?.prompt,
+    );
+    expect(onSendPrompt).not.toHaveBeenCalled();
+
+    await act(async () => triageButton!.click());
+    expect(onSendPrompt).toHaveBeenCalledTimes(1);
+    expect(onSendPrompt).toHaveBeenCalledWith(
+      ORCHESTRATOR_PLAYBOOKS.find((playbook) => playbook.id === "triage-prs-ci")?.prompt,
+    );
+
+    await act(async () => auditButton!.click());
+    expect(onSendPrompt).toHaveBeenCalledTimes(2);
+    expect(onSendPrompt).toHaveBeenLastCalledWith(
+      ORCHESTRATOR_PLAYBOOKS.find((playbook) => playbook.id === "audit-board")?.prompt,
+    );
+
+    await act(async () => draftButton!.click());
+    expect(onSendPrompt).toHaveBeenCalledTimes(3);
+    expect(onSendPrompt).toHaveBeenLastCalledWith(
+      ORCHESTRATOR_PLAYBOOKS.find((playbook) => playbook.id === "draft-instructions")?.prompt,
+    );
+  });
+
+  it("disables all buttons and blocks callbacks when canOperate is false or isSending is true", async () => {
+    harness.threads = [];
+    const onSendPrompt = vi.fn();
+    const onPrefillPrompt = vi.fn();
+
+    {
+      using rendered = renderElement(
+        <OrchestratorEmptyState
+          orchestratorRef={{ environmentId, threadId: orchestratorId }}
+          projectId={projectId}
+          projectTitle="T3 Code"
+          canOperate={false}
+          onSendPrompt={onSendPrompt}
+          onPrefillPrompt={onPrefillPrompt}
+        />,
+      );
+
+      const buttons = [
+        ...rendered.container.querySelectorAll('button[data-rn="Pressable"]'),
+      ] as HTMLButtonElement[];
+      expect(buttons.length).toBe(5);
+      for (const button of buttons) {
+        expect(button.disabled).toBe(true);
+        await act(async () => button.click());
+      }
+      expect(onSendPrompt).not.toHaveBeenCalled();
+      expect(onPrefillPrompt).not.toHaveBeenCalled();
+    }
+
+    {
+      using rendered = renderElement(
+        <OrchestratorEmptyState
+          orchestratorRef={{ environmentId, threadId: orchestratorId }}
+          projectId={projectId}
+          projectTitle="T3 Code"
+          canOperate
+          isSending
+          onSendPrompt={onSendPrompt}
+          onPrefillPrompt={onPrefillPrompt}
+        />,
+      );
+
+      const initButton = rendered.container.querySelector(
+        'button[aria-label="Initialize orchestrator"]',
+      ) as HTMLButtonElement | null;
+      expect(initButton?.disabled).toBe(true);
+      expect(initButton?.getAttribute("aria-busy")).toBe("true");
+      expect(initButton?.querySelector('[data-rn="ActivityIndicator"]')).not.toBeNull();
     }
   });
 });

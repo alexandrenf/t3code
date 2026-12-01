@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildOrchestratorInitPrompt,
   buildOrchestratorSummaryItems,
   canAttachThreadToOrchestrator,
   getOrchestratorWorkers,
@@ -10,6 +11,7 @@ import {
   indexProjectOrchestrators,
   isManagedWorkerThread,
   isOrchestratorThread,
+  ORCHESTRATOR_PLAYBOOKS,
   resolveOrchestratorWorkerStatus,
   sortOrchestratorWorkers,
   summarizeOrchestratorWorkers,
@@ -355,5 +357,31 @@ describe("projectOrchestrator helpers", () => {
         }),
       ),
     ).toBe(false);
+  });
+
+  it("builds distinct orchestrator init prompts for empty vs active boards and exposes playbooks", () => {
+    const freshPrompt = buildOrchestratorInitPrompt({
+      projectTitle: "T3 Code",
+      activeWorkerCount: 0,
+    });
+    expect(freshPrompt).toContain('for "T3 Code"');
+    expect(freshPrompt).toContain("t3_project_read");
+    expect(freshPrompt).toContain("pull_request_list");
+    expect(freshPrompt).toContain("Do not edit files or launch workers yet");
+
+    const rolloverPrompt = buildOrchestratorInitPrompt({
+      projectTitle: "T3 Code",
+      activeWorkerCount: 3,
+    });
+    expect(rolloverPrompt).toContain("managedByCurrentThread: true");
+    expect(rolloverPrompt).toContain("t3_pending_request");
+
+    expect(ORCHESTRATOR_PLAYBOOKS.map((p) => p.id)).toEqual([
+      "plan-and-delegate",
+      "triage-prs-ci",
+      "audit-board",
+      "draft-instructions",
+    ]);
+    expect(ORCHESTRATOR_PLAYBOOKS[0]?.mode).toBe("prefill");
   });
 });

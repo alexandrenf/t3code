@@ -38,6 +38,9 @@ vi.mock("react-native", () => ({
   ScrollView: () => null,
   View: () => null,
 }));
+vi.mock("expo-haptics", () => ({
+  selectionAsync: async () => {},
+}));
 vi.mock("expo-symbols", () => ({
   SymbolView: () => null,
 }));
@@ -147,8 +150,12 @@ import {
   resolveSettingsProjectInstructionsTarget,
 } from "../settings/projectInstructions.logic";
 import { resolveProjectInstructionsEditorState } from "../settings/SettingsProjectInstructionsRouteScreen";
-import { resolveOrchestratorWorkerStatus } from "@t3tools/client-runtime/project-orchestrator";
+import {
+  ORCHESTRATOR_PLAYBOOKS,
+  resolveOrchestratorWorkerStatus,
+} from "@t3tools/client-runtime/project-orchestrator";
 import { collectChildUserInputAttachments } from "./ChildThreadApprovals";
+import { orchestratorPlaybookSymbol } from "./OrchestratorEmptyState";
 import { deriveOrchestratorWorkerStripModel } from "./orchestratorWorkerStrip.logic";
 import {
   buildOrchestratorThreadMenuActions,
@@ -557,6 +564,11 @@ describe("Project Orchestrator capability, Android symbols, and overlay regressi
     for (const action of allActions) {
       expect(action.image).toBeTruthy();
       expect(isAppSymbolName(action.image!)).toBe(true);
+    }
+
+    for (const playbook of ORCHESTRATOR_PLAYBOOKS) {
+      const symbol = orchestratorPlaybookSymbol(playbook.id);
+      expect(typeof symbol === "string" && isAppSymbolName(symbol)).toBe(true);
     }
   });
 

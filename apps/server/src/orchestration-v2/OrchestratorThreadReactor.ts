@@ -48,19 +48,23 @@ const APPROVAL_REQUEST_KINDS = new Set([
 ] as const);
 
 type NotablePullRequestState = "merged" | "closed" | "checks_failing";
+type TerminalRunStatus = "completed" | "failed" | "interrupted";
 
 interface PendingMilestone {
   readonly key: string;
   readonly projectId: ProjectId;
   readonly workerThreadId: ThreadId;
   readonly workerTitle: string;
+  readonly workerBranch?: string | null;
   readonly eventKind: "run_terminal" | "pull_request";
   readonly runId: RunId | null;
+  readonly runStatus?: TerminalRunStatus;
   readonly sequence: number;
   readonly outcome: OrchestrationV2Notification["outcome"];
   readonly line: string;
   readonly summaryFragment: string;
   readonly prStateKey?: string;
+  readonly prNotableState?: NotablePullRequestState;
 }
 
 function evaluateBreaker(
@@ -126,11 +130,84 @@ function isActiveOrchestrator(
 }
 
 const WORKER_LABEL_LINE_BREAKS = /[\r\u2028\u2029]/g;
+const WAKE_INLINE_CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+const WAKE_CLOSING_TAG = /<\s*\/\s*([a-zA-Z0-9_-]+)/g;
+const ASSISTANT_EXCERPT_MAX_CHARS = 260;
+const WORKER_BRANCH_MAX_CHARS = 64;
 
 function workerLabelOf(thread: Pick<OrchestrationV2AppThread, "id" | "title">): string {
   const firstLine = reportLabel(thread.title.replaceAll(WORKER_LABEL_LINE_BREAKS, "\n"));
   const sanitized = firstLine?.replaceAll('"', "'").trim();
   return sanitized !== undefined && sanitized.length > 0 ? sanitized : thread.id;
+}
+
+function sanitizeWakeSnippet(value: string): string {
+  return value
+    .replaceAll(WAKE_INLINE_CONTROL, " ")
+    .replaceAll('"', "'")
+    .replaceAll(WAKE_CLOSING_TAG, "<\\/$1")
+    .replaceAll(/\s+/g, " ")
+    .trim();
+}
+
+function workerBranchOf(branch: string | null | undefined): string | null {
+  if (branch == null) return null;
+  const cleaned = sanitizeWakeSnippet(branch);
+  if (cleaned.length === 0) return null;
+  const chars = Array.from(cleaned);
+  return chars.length > WORKER_BRANCH_MAX_CHARS
+    ? `${chars.slice(0, WORKER_BRANCH_MAX_CHARS - 1).join("")}…`
+    : cleaned;
+}
+
+function assistantTailExcerptOf(text: string): string | null {
+  const cleaned = sanitizeWakeSnippet(text);
+  if (cleaned.length === 0) return null;
+  const chars = Array.from(cleaned);
+  return chars.length <= ASSISTANT_EXCERPT_MAX_CHARS
+    ? cleaned
+    : `…${chars.slice(-(ASSISTANT_EXCERPT_MAX_CHARS - 1)).join("")}`;
+}
+
+function buildWakeActionDirective(milestones: ReadonlyArray<PendingMilestone>): string {
+  const hasPrChecksFailing = milestones.some(
+    (item) => item.eventKind === "pull_request" && item.prNotableState === "checks_failing",
+  );
+  const hasRunFailed = milestones.some(
+    (item) => item.eventKind === "run_terminal" && item.runStatus === "failed",
+  );
+  const hasRunCompleted = milestones.some(
+    (item) => item.eventKind === "run_terminal" && item.runStatus === "completed",
+  );
+  const hasPrEnded = milestones.some(
+    (item) =>
+      item.eventKind === "pull_request" &&
+      (item.prNotableState === "merged" || item.prNotableState === "closed"),
+  );
+  const directives: Array<string> = [];
+  if (hasPrChecksFailing) {
+    directives.push(
+      "Inspect the failing checks with `ci_logs` and steer the owning worker with a targeted fix via `t3_thread_send`.",
+    );
+  }
+  if (hasRunFailed) {
+    directives.push(
+      "Inspect the failure with `t3_thread_read` and steer a targeted fix via `t3_thread_send`, or escalate to the user if blocked.",
+    );
+  }
+  if (hasRunCompleted) {
+    directives.push(
+      "Read full output with `t3_thread_read` as needed, verify acceptance criteria and tests (or run an independent review for non-trivial changes), advance dependent tracks, or synthesize for the user.",
+    );
+  }
+  if (hasPrEnded) {
+    directives.push(
+      'Advance any dependent tracks and detach finished workers via `t3_thread_manage(action: "detach")`.',
+    );
+  }
+  return directives.length > 0
+    ? directives.join(" ")
+    : "Inspect the relevant worker thread(s) with `t3_thread_read` and decide the next step.";
 }
 
 function notablePullRequestStateOf(link: ThreadPullRequestLink): NotablePullRequestState | null {
@@ -451,11 +528,38 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         allowedMilestones.length === 1
           ? allowedMilestones[0]!.summaryFragment
           : `${workerThreadIds.length} managed worker updates`;
-      const lines = allowedMilestones.map((item) => `- ${item.line}`).join("\n");
+      const formattedLines = yield* Effect.forEach(allowedMilestones, (item) =>
+        Effect.gen(function* () {
+          if (item.eventKind !== "run_terminal" || item.runId === null) {
+            return `- ${item.line}`;
+          }
+          const worker = activeWorkers.get(item.workerThreadId);
+          const branch = workerBranchOf(worker?.branch ?? item.workerBranch);
+          const excerpt = yield* projections
+            .getThreadRecords(item.workerThreadId, ["messages"], {
+              messageRoles: ["assistant"],
+              messageRunIds: [item.runId],
+            })
+            .pipe(
+              Effect.map(({ messages }) => {
+                const lastAssistant = messages.findLast((msg) => msg.text.trim().length > 0);
+                return lastAssistant === undefined
+                  ? null
+                  : assistantTailExcerptOf(lastAssistant.text);
+              }),
+              Effect.orElseSucceed(() => null),
+            );
+          const branchSegment = branch === null ? "" : ` [branch: ${branch}]`;
+          const base = `Worker "${item.workerTitle}" (${item.workerThreadId})${branchSegment} run ${item.runId} ${item.runStatus ?? item.outcome}.`;
+          return excerpt === null ? `- ${base}` : `- ${base} Last output: "${excerpt}"`;
+        }),
+      );
+      const lines = formattedLines.join("\n");
       const header =
         allowedMilestones.length === 1
           ? "Managed worker milestone update:"
           : `Coalesced managed worker milestone updates (${allowedMilestones.length}):`;
+      const directive = buildWakeActionDirective(allowedMilestones);
       yield* engine
         .dispatch({
           type: "message.dispatch",
@@ -466,7 +570,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           messageId: MessageId.make(
             `message:orchestrator-worker-wake:${orchestratorThreadId}:${batchHash}`,
           ),
-          text: `${header}\n${lines}\n\nInspect the relevant worker thread(s) and decide the next step.`,
+          text: `${header}\n${lines}\n\n${directive}`,
           notification: {
             source: {
               kind: "project_worker",
@@ -925,19 +1029,26 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           }
 
           const label = workerLabelOf(worker);
+          const terminalStatus = status as TerminalRunStatus;
           const outcome: OrchestrationV2Notification["outcome"] =
-            status === "completed" ? "completed" : status === "failed" ? "failed" : "cancelled";
+            terminalStatus === "completed"
+              ? "completed"
+              : terminalStatus === "failed"
+                ? "failed"
+                : "cancelled";
           yield* enqueueCoalescedMilestone(worker.managedByThreadId, {
             key: `run:${event.payload.id}`,
             projectId: worker.projectId,
             workerThreadId: worker.id,
             workerTitle: label,
+            workerBranch: worker.branch,
             eventKind: "run_terminal",
             runId: event.payload.id,
+            runStatus: terminalStatus,
             sequence,
             outcome,
-            line: `Worker "${label}" (${worker.id}) run ${event.payload.id} ${status}.`,
-            summaryFragment: `Worker "${label}" ${status}`,
+            line: `Worker "${label}" (${worker.id}) run ${event.payload.id} ${terminalStatus}.`,
+            summaryFragment: `Worker "${label}" ${terminalStatus}`,
           });
           return;
         }
@@ -1027,6 +1138,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
               projectId: worker.projectId,
               workerThreadId: worker.id,
               workerTitle: label,
+              workerBranch: worker.branch,
               eventKind: "pull_request",
               runId: null,
               sequence,
@@ -1034,6 +1146,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
               line: `Worker "${label}" (${worker.id}): ${detail} (${link.url}).`,
               summaryFragment: `Worker "${label}": ${detail}`,
               prStateKey: prKey,
+              prNotableState: notable,
             });
           }
           return;
@@ -1433,7 +1546,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
                 }
 
                 const label = workerLabelOf(worker);
-                const status = latestTerminalRun.status;
+                const status = latestTerminalRun.status as TerminalRunStatus;
                 const outcome: OrchestrationV2Notification["outcome"] =
                   status === "completed"
                     ? "completed"
@@ -1445,8 +1558,10 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
                   projectId: worker.projectId,
                   workerThreadId: worker.id,
                   workerTitle: label,
+                  workerBranch: worker.branch,
                   eventKind: "run_terminal",
                   runId: latestTerminalRun.id,
+                  runStatus: status,
                   sequence: 0,
                   outcome,
                   line: `Worker "${label}" (${worker.id}) run ${latestTerminalRun.id} ${status}.`,

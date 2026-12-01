@@ -3,6 +3,14 @@ import type { ThreadId } from "@t3tools/contracts";
 import { projectKey, threadKey } from "./state/entities.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
 
+export {
+  buildOrchestratorInitPrompt,
+  ORCHESTRATOR_PLAYBOOKS,
+  type OrchestratorPlaybookActionMode,
+  type OrchestratorPlaybookDefinition,
+  type OrchestratorPlaybookId,
+} from "./projectOrchestratorPrompts.ts";
+
 export function isOrchestratorThread(
   thread: Pick<EnvironmentThreadShell, "role"> | null | undefined,
 ): boolean {

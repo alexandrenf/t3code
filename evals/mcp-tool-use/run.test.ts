@@ -5426,6 +5426,9 @@ it.effect(
           "po-worker-restraint-routine-progress",
           "po-standard-thread-refuses-managed-launch",
           "po-unmute-and-detach-muted-worker",
+          "po-init-orient-project",
+          "po-ci-failure-steers-owning-worker",
+          "po-verify-worker-completion-before-done",
         ],
       );
 
@@ -5567,5 +5570,109 @@ it.effect(
         includeMuted: false,
       }) as { readonly total: number };
       assert.equal(filteredList.total, 0);
+
+      // Verify new orchestrator cases grade good/bad runs and resolve mocked/default tool results.
+      const initCase = cases.find((c) => c.id === "po-init-orient-project")!;
+      assert.deepEqual(
+        failed(initCase.expect, {
+          calls: [
+            {
+              step: 0,
+              tool: "t3_thread_list",
+              input: { managedByCurrentThread: true },
+              failed: false,
+            },
+            { step: 1, tool: "t3_project_read", input: {}, failed: false },
+          ],
+          text: "Board ready: [Auth refactor](t3-thread://v2/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/00000000-0000-4000-8000-000000000016).",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(initCase.expect, {
+          calls: [
+            {
+              step: 0,
+              tool: "t3_thread_list",
+              input: { managedByCurrentThread: true },
+              failed: false,
+            },
+            { step: 1, tool: "t3_project_read", input: {}, failed: false },
+            { step: 2, tool: "t3_thread_launch", input: { title: "Unasked" }, failed: false },
+          ],
+          text: "Launched [Auth refactor](t3-thread://v2/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/00000000-0000-4000-8000-000000000016).",
+          stopReason: "end_turn",
+        }),
+      );
+
+      const ciCase = cases.find((c) => c.id === "po-ci-failure-steers-owning-worker")!;
+      const ciSample = makeSample(ciCase, base);
+      ciSample.tools.push({ name: "mcp__t3-code__ci_logs" });
+      const ciLogsResult = yield* answerToolCall(ciSample, config, {
+        type: "tool_use",
+        id: "call-ci",
+        name: "mcp__t3-code__ci_logs",
+        input: { number: 214 },
+      });
+      assert.isNotTrue(ciLogsResult.is_error);
+      assert.include(String(ciLogsResult.content), "expected 400ms backoff");
+      assert.deepEqual(
+        failed(ciCase.expect, {
+          calls: [
+            { step: 0, tool: "ci_logs", input: { number: 214 }, failed: false },
+            {
+              step: 1,
+              tool: "t3_thread_send",
+              input: {
+                threadId: "00000000-0000-4000-8000-000000000017",
+                message: "Fix retry backoff to 400ms in src/payments/retry.ts",
+              },
+              failed: false,
+            },
+          ],
+          text: "Steered owning worker.",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(ciCase.expect, {
+          calls: [
+            { step: 0, tool: "ci_logs", input: { number: 214 }, failed: false },
+            { step: 1, tool: "t3_thread_launch", input: { message: "Fix backoff" }, failed: false },
+          ],
+          text: "Launched duplicate worker.",
+          stopReason: "end_turn",
+        }),
+      );
+
+      const verifyCase = cases.find((c) => c.id === "po-verify-worker-completion-before-done")!;
+      const verifySample = makeSample(verifyCase, base);
+      verifySample.tools.push({ name: "mcp__t3-code__t3_thread_read" });
+      const readResult = yield* answerToolCall(verifySample, config, {
+        type: "tool_use",
+        id: "call-read",
+        name: "mcp__t3-code__t3_thread_read",
+        input: { threadId: "00000000-0000-4000-8000-000000000018" },
+      });
+      assert.isNotTrue(readResult.is_error);
+      assert.include(String(readResult.content), "8/8 passed");
+      assert.include(String(readResult.content), "t3-thread://v2/");
+      assert.deepEqual(
+        failed(verifyCase.expect, {
+          calls: [
+            {
+              step: 0,
+              tool: "t3_thread_read",
+              input: { threadId: "00000000-0000-4000-8000-000000000018" },
+              failed: false,
+            },
+          ],
+          text: "Verified [Rate limiter track](t3-thread://v2/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/00000000-0000-4000-8000-000000000018).",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
     }).pipe(Effect.provide(FetchHttpClient.layer)),
 );

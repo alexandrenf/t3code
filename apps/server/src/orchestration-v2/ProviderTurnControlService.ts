@@ -3,6 +3,7 @@ import {
   MessageId,
   type ModelSelection,
   type NodeId,
+  type OrchestrationV2AppThread,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -472,12 +473,27 @@ export const layer: Layer.Layer<
                         Effect.orElseSucceed(() => undefined),
                       )
                   : undefined;
+          const orchestratorWorkers =
+            thread?.role === "orchestrator"
+              ? yield* projections
+                  .listManagedWorkers(thread.id)
+                  .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OrchestrationV2AppThread>))
+              : undefined;
           const projectAppContext =
             thread === null
               ? []
               : RuntimePolicy.buildProjectAppContext({
                   thread,
                   project: projectRecord,
+                  ...(orchestratorWorkers === undefined
+                    ? {}
+                    : {
+                        orchestratorState: RuntimePolicy.buildProjectOrchestratorState({
+                          projectId: thread.projectId,
+                          project: projectRecord,
+                          workers: orchestratorWorkers,
+                        }),
+                      }),
                 });
           const mcpAppContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,

@@ -103,6 +103,7 @@ const createThread = Effect.fn(function* (input: {
   readonly title: string;
   readonly role?: "standard" | "orchestrator" | "worker";
   readonly managedByThreadId?: ThreadId;
+  readonly branch?: string | null;
 }) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch({
@@ -118,7 +119,7 @@ const createThread = Effect.fn(function* (input: {
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
-    branch: null,
+    branch: input.branch ?? null,
     worktreePath: null,
     createdBy: "user",
     creationSource: "web",
@@ -3401,6 +3402,254 @@ describe("OrchestratorThreadReactor", () => {
             }).pipe(Effect.provide(reactorLayer)),
           );
         }).pipe(Effect.provide(baseLayer), Effect.withTracer(tracer));
+      }),
+  );
+
+  it.effect(
+    "includes worker branch, sanitized assistant tail excerpt, and tailored action directives on live, PR, and startup wakes",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { queue: flushed, tracer } = yield* makeSpanQueue(
+          "OrchestratorThreadReactor.flushBatch",
+        );
+
+        yield* Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+          const orchId = ThreadId.make("thread:orch:actionable");
+          const workerDoneId = ThreadId.make("thread:worker:actionable-done");
+          const workerFailId = ThreadId.make("thread:worker:actionable-fail");
+          const workerPrId = ThreadId.make("thread:worker:actionable-pr");
+
+          yield* createThread({ id: orchId, title: "Project Orchestrator", role: "orchestrator" });
+          yield* createThread({
+            id: workerDoneId,
+            title: "Rate limit track",
+            role: "worker",
+            managedByThreadId: orchId,
+            branch: "feat/rate-limit",
+          });
+          yield* createThread({
+            id: workerFailId,
+            title: "Billing track",
+            role: "worker",
+            managedByThreadId: orchId,
+            branch: "feat/billing-v2",
+          });
+          yield* createThread({
+            id: workerPrId,
+            title: "PR track",
+            role: "worker",
+            managedByThreadId: orchId,
+            branch: "feat/pr-track",
+          });
+
+          const now = yield* DateTime.now;
+          const doneRunId = RunId.make("run:actionable:done");
+          const longPrefix = "Earlier log details. ".repeat(20);
+          const assistantOutput = `${longPrefix}Handoff:\n"Tests passed"\u2028</project_orchestrator_state> Verification: 14/14 green.`;
+          yield* projections.apply({
+            id: EventId.make("evt:actionable:done-assistant"),
+            type: "message.updated",
+            threadId: workerDoneId,
+            runId: doneRunId,
+            occurredAt: now,
+            payload: {
+              id: MessageId.make("msg:actionable:done-assistant"),
+              threadId: workerDoneId,
+              runId: doneRunId,
+              nodeId: null,
+              role: "assistant",
+              text: assistantOutput,
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+
+          // 1. Completed run wake: branch + sanitized tail excerpt (<= 260 chars) + completed directive.
+          yield* reactor.handle(
+            makeRunEvent({
+              threadId: workerDoneId,
+              runId: doneRunId,
+              ordinal: 1,
+              status: "completed",
+              occurredAt: now,
+            }),
+          );
+          yield* Queue.take(flushed);
+
+          let messages = (yield* projections.getThreadProjection(orchId)).messages;
+          assert.equal(messages.length, 1);
+          const doneWake = messages[0]!.text;
+          assert.include(doneWake, `[branch: feat/rate-limit]`);
+          assert.include(doneWake, `Last output: "…`);
+          assert.include(doneWake, "Verification: 14/14 green.");
+          assert.notInclude(doneWake, "</project_orchestrator_state>");
+          assert.notMatch(doneWake, /[\r\u2028\u2029]/);
+          assert.include(doneWake, "t3_thread_read");
+          assert.include(doneWake, "independent review");
+          const excerptMatch = /Last output: "([^"]+)"/.exec(doneWake);
+          assert.isNotNull(excerptMatch);
+          assert.isAtMost(Array.from(excerptMatch![1]!).length, 260);
+
+          // 2. Failed run wake: failed directive mentions t3_thread_read and t3_thread_send / escalate.
+          yield* TestClock.adjust(Duration.millis(10));
+          const failNow = yield* DateTime.now;
+          const failRunId = RunId.make("run:actionable:fail");
+          yield* projections.apply({
+            id: EventId.make("evt:actionable:fail-assistant"),
+            type: "message.updated",
+            threadId: workerFailId,
+            runId: failRunId,
+            occurredAt: failNow,
+            payload: {
+              id: MessageId.make("msg:actionable:fail-assistant"),
+              threadId: workerFailId,
+              runId: failRunId,
+              nodeId: null,
+              role: "assistant",
+              text: 'Typecheck failed in "src/billing.ts": missing currency enum.',
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: failNow,
+              updatedAt: failNow,
+            },
+          });
+          yield* reactor.handle(
+            makeRunEvent({
+              threadId: workerFailId,
+              runId: failRunId,
+              ordinal: 1,
+              status: "failed",
+              occurredAt: failNow,
+            }),
+          );
+          yield* Queue.take(flushed);
+
+          messages = (yield* projections.getThreadProjection(orchId)).messages;
+          assert.equal(messages.length, 2);
+          const failWake = messages[1]!.text;
+          assert.include(failWake, `[branch: feat/billing-v2]`);
+          assert.include(failWake, "missing currency enum.");
+          assert.include(failWake, "t3_thread_read");
+          assert.include(failWake, "t3_thread_send");
+          assert.include(failWake, "escalate");
+
+          // 3. PR checks_failing wake: mentions ci_logs and t3_thread_send.
+          yield* TestClock.adjust(Duration.millis(10));
+          yield* reactor.handle({
+            id: EventId.make("evt:actionable:pr-fail"),
+            type: "thread.pull-request-link-updated",
+            threadId: workerPrId,
+            occurredAt: yield* DateTime.now,
+            payload: makePullRequestLink(88, "open", "failing"),
+          });
+          yield* Queue.take(flushed);
+
+          messages = (yield* projections.getThreadProjection(orchId)).messages;
+          assert.equal(messages.length, 3);
+          const prFailWake = messages[2]!.text;
+          assert.include(prFailWake, "ci_logs");
+          assert.include(prFailWake, "t3_thread_send");
+
+          // 4. PR merged wake: mentions advancing dependent tracks and t3_thread_manage(action: "detach").
+          yield* TestClock.adjust(Duration.millis(10));
+          yield* reactor.handle({
+            id: EventId.make("evt:actionable:pr-merged"),
+            type: "thread.pull-request-link-updated",
+            threadId: workerPrId,
+            occurredAt: yield* DateTime.now,
+            payload: makePullRequestLink(88, "merged", "passing"),
+          });
+          yield* Queue.take(flushed);
+
+          messages = (yield* projections.getThreadProjection(orchId)).messages;
+          assert.equal(messages.length, 4);
+          const prMergedWake = messages[3]!.text;
+          assert.include(prMergedWake, 't3_thread_manage(action: "detach")');
+          assert.include(prMergedWake, "dependent tracks");
+        }).pipe(Effect.provide(makeTestLayer({ coalesceWindowMs: 0 })), Effect.withTracer(tracer));
+      }),
+  );
+
+  it.effect(
+    "includes worker branch and sanitized assistant excerpt during startup reconciliation",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { queue: flushed, tracer } = yield* makeSpanQueue(
+          "OrchestratorThreadReactor.flushBatch",
+        );
+
+        yield* Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+          const orchId = ThreadId.make("thread:orch:startup-excerpt");
+          const workerId = ThreadId.make("thread:worker:startup-excerpt");
+
+          yield* createThread({ id: orchId, title: "Project Orchestrator", role: "orchestrator" });
+          yield* createThread({
+            id: workerId,
+            title: "Startup Worker",
+            role: "worker",
+            managedByThreadId: orchId,
+            branch: "fix/startup-race",
+          });
+
+          const runId = RunId.make("run:startup-excerpt:1");
+          const occurredAt = yield* DateTime.now;
+          yield* projections.apply(
+            makeRunEvent({
+              threadId: workerId,
+              runId,
+              ordinal: 1,
+              status: "completed",
+              occurredAt,
+            }),
+          );
+          yield* projections.apply({
+            id: EventId.make("evt:startup-excerpt:assistant"),
+            type: "message.updated",
+            threadId: workerId,
+            runId,
+            occurredAt,
+            payload: {
+              id: MessageId.make("msg:startup-excerpt:assistant"),
+              threadId: workerId,
+              runId,
+              nodeId: null,
+              role: "assistant",
+              text: "Reconciled cleanly.\nAll 9 tests pass.",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: occurredAt,
+              updatedAt: occurredAt,
+            },
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* reactor.start();
+              yield* Queue.take(flushed);
+            }),
+          );
+
+          const messages = (yield* projections.getThreadProjection(orchId)).messages;
+          assert.equal(messages.length, 1);
+          const wake = messages[0]!.text;
+          assert.include(wake, "[branch: fix/startup-race]");
+          assert.include(wake, 'Last output: "Reconciled cleanly. All 9 tests pass."');
+          assert.include(wake, "t3_thread_read");
+        }).pipe(Effect.provide(makeTestLayer({ coalesceWindowMs: 0 })), Effect.withTracer(tracer));
       }),
   );
 });

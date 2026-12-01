@@ -7,6 +7,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   latestProviderTurnForAttempt,
   withMessageSenderNote,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -2441,9 +2442,25 @@ export const layer: Layer.Layer<
         preloadedProject !== undefined && Option.isSome(preloadedProject)
           ? preloadedProject.value
           : yield* loadProjectRecord(projection.thread.projectId);
+      const orchestratorWorkers =
+        projection.thread.role === "orchestrator"
+          ? yield* projectionStore
+              .listManagedWorkers(projection.thread.id)
+              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OrchestrationV2AppThread>))
+          : undefined;
       const projectAppContext = RuntimePolicy.buildProjectAppContext({
         thread: projection.thread,
         project: projectRecord,
+        ...(orchestratorWorkers === undefined
+          ? {}
+          : {
+              orchestratorState: RuntimePolicy.buildProjectOrchestratorState({
+                projectId: projection.thread.projectId,
+                project: projectRecord,
+                fallbackWorkspaceRoot: resolvedRuntimePolicy.cwd,
+                workers: orchestratorWorkers,
+              }),
+            }),
       });
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
