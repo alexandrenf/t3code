@@ -14358,13 +14358,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         !server.name.startsWith("claude.ai "),
                     );
                   }
-                  if (
+                  const clearedSessionChanged =
                     message.type === "system" &&
                     message.subtype === "init" &&
                     message.session_id.length > 0 &&
-                    message.session_id !== context.nativeThreadId
-                  ) {
+                    message.session_id !== context.nativeThreadId &&
+                    clearedNativeSessions.get(context.nativeThreadId) !== message.session_id;
+                  if (clearedSessionChanged) {
+                    const previousCleared = clearedNativeSessions.get(context.nativeThreadId);
                     clearedNativeSessions.set(context.nativeThreadId, message.session_id);
+                    deliveredAppContext.set(context.nativeThreadId, new Map());
+                    if (previousCleared !== undefined) {
+                      deliveredAppContext.set(previousCleared, new Map());
+                    }
                   }
                   if (
                     message.type === "system" &&
@@ -14391,7 +14397,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     }
                   }
                   const isInit = message.type === "system" && message.subtype === "init";
-                  const handled = handleSdkMessage({ query: querySession, message }).pipe(
+                  const resetClearedAppContext = clearedSessionChanged
+                    ? Ref.get(activeTurn).pipe(
+                        Effect.map((turn) => {
+                          if (turn !== null) {
+                            deliveredAppContext.set(turn.nativeThreadId, new Map());
+                            turn.appContextOffered = undefined;
+                          }
+                        }),
+                      )
+                    : Effect.void;
+                  const handled = resetClearedAppContext.pipe(
+                    Effect.andThen(handleSdkMessage({ query: querySession, message })),
                     Effect.andThen(
                       isInit
                         ? Ref.get(activeTurn).pipe(

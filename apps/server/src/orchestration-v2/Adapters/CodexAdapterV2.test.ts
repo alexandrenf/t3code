@@ -4908,6 +4908,142 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect(
+    "restores application additionalContext via thread/inject_items after compactThread on a resumed session",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "resumed-compact-thread";
+        const nativeTurnId = "resumed-compact-turn";
+        const roleText = "Coordinate worker threads for this project.";
+        const item = { type: "contextCompaction", id: "resumed-compact-item" };
+        const transcript = makeCodexReplayTranscript({
+          scenario: "resumed-compact-restore-context",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "unused" }).slice(0, 5),
+            {
+              type: "expect_outbound",
+              label: "resume",
+              frame: {
+                id: 3,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "resume",
+              frame: { id: 3, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
+            {
+              type: "expect_outbound",
+              label: "compact",
+              frame: {
+                id: 4,
+                method: "thread/compact/start",
+                params: { threadId: nativeThreadId },
+              },
+            },
+            { type: "emit_inbound", label: "compact", frame: { id: 4, result: {} } },
+            {
+              type: "emit_inbound",
+              label: "start",
+              frame: {
+                method: "turn/started",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+                },
+              },
+            },
+            ...(["item/started", "item/completed"] as const).map((method) => ({
+              type: "emit_inbound" as const,
+              label: method,
+              frame: { method, params: { threadId: nativeThreadId, turnId: nativeTurnId, item } },
+            })),
+            {
+              type: "emit_inbound",
+              label: "complete",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "restore orchestrator role",
+              frame: {
+                id: 5,
+                method: "thread/inject_items",
+                params: {
+                  threadId: nativeThreadId,
+                  items: [
+                    {
+                      type: "message",
+                      role: "developer",
+                      content: [
+                        {
+                          type: "input_text",
+                          text: `<t3_project_orchestrator_role>${roleText}</t3_project_orchestrator_role>`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            { type: "emit_inbound", label: "restored", frame: { id: 5, result: {} } },
+          ],
+        });
+        const restoreRequested = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(transcript, undefined, (method) =>
+          method === "thread/inject_items"
+            ? Deferred.succeed(restoreRequested, undefined)
+            : Effect.void,
+        );
+        const resumed = yield* harness.runtime.resumeThread({
+          providerThread: harness.providerThread,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        assert.isDefined(harness.runtime.compactThread);
+        yield* harness.runtime.compactThread!({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: resumed,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("resumed-compact-attempt"),
+            text: "/compact",
+          }),
+          appContext: [
+            {
+              key: "t3_project_orchestrator_role",
+              text: roleText,
+              kind: "application",
+            },
+          ],
+        });
+        yield* harness.firstTerminal;
+        yield* Deferred.await(restoreRequested);
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each([
     { itemType: "contextCompaction", outcome: "failed" },
     { itemType: "contextCompaction", outcome: "interrupted" },

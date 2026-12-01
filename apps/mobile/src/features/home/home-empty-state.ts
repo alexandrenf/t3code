@@ -10,6 +10,20 @@ export interface HomeEmptyState {
   readonly showsAddEnvironment: boolean;
 }
 
+export function hasHomeThreadListContent(input: {
+  readonly threads: ReadonlyArray<{ readonly archivedAt: string | null }>;
+  readonly pendingTaskCount: number;
+  readonly settledCount: number;
+  readonly hasOrchestratorInitRow: boolean;
+}): boolean {
+  return (
+    input.threads.some((thread) => thread.archivedAt === null) ||
+    input.pendingTaskCount > 0 ||
+    input.settledCount > 0 ||
+    input.hasOrchestratorInitRow
+  );
+}
+
 export function deriveHomeEmptyState(
   catalogState: WorkspaceState,
   projectCount: number,

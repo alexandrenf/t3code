@@ -158,6 +158,7 @@ import {
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import {
+  canAttachThreadToOrchestrator,
   getProjectOrchestratorFromIndex,
   indexProjectOrchestrators,
   isManagedWorkerThread,
@@ -210,6 +211,7 @@ import {
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
+  resolveSidebarGroupOrchestratorTarget,
   resolveSidebarThreadSection,
   resolveSidebarReorderableThreadKeys,
   searchSidebarThreads,
@@ -565,6 +567,7 @@ function useSidebarThreads(input: {
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
   const orchestratorIndex = indexProjectOrchestrators(threads);
+  const connectedEnvironmentSet = new Set(connectedEnvironmentIds);
   const arrangedActive =
     folderGroups === null ? orderThreadsWithOrchestrators(activeThreads) : null;
   const displayActiveThreads = arrangedActive ? arrangedActive.threads : activeThreads;
@@ -576,18 +579,21 @@ function useSidebarThreads(input: {
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
           );
-          let groupOrchestrator: EnvironmentThreadShell | null = null;
-          for (const member of folder.group.memberProjects) {
-            const candidate = getProjectOrchestratorFromIndex(orchestratorIndex, member);
-            if (candidate !== null) {
-              groupOrchestrator = candidate;
-              break;
-            }
-          }
+          const { existingOrchestrator: groupOrchestrator } = resolveSidebarGroupOrchestratorTarget(
+            {
+              group: folder.group,
+              contextualProjectRef: null,
+              orchestratorIndex,
+              supportsOrchestration: (environmentId) =>
+                serverConfigs.get(environmentId)?.environment.capabilities.projectOrchestration ===
+                true,
+              isEnvironmentConnected: (environmentId) => connectedEnvironmentSet.has(environmentId),
+            },
+          );
           const configuredOrchestratorMember =
             groupOrchestrator === null
               ? (folder.group.memberProjects.find(
-                  (member) => member.orchestratorThreadId != null,
+                  (member) => member.archivedAt == null && member.orchestratorThreadId != null,
                 ) ?? null)
               : null;
           const arranged = orderProjectFolderThreads({
@@ -1416,50 +1422,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
 
+  const connectedEnvironmentSet = new Set(connectedEnvironmentIds);
   const resolveGroupOrchestratorTarget = (
     group: SidebarProjectSnapshot,
     existingOrchestratorOverride?: EnvironmentThreadShell | null,
-  ) => {
-    let existingOrchestrator: EnvironmentThreadShell | null =
-      existingOrchestratorOverride !== undefined ? existingOrchestratorOverride : null;
-    if (existingOrchestratorOverride === undefined) {
-      for (const member of group.memberProjects) {
-        const candidate = getProjectOrchestratorFromIndex(orchestratorIndex, member);
-        if (candidate !== null) {
-          existingOrchestrator = candidate;
-          break;
-        }
-      }
-    }
-    const [entry] = buildSidebarProjectPickerEntries({
-      groups: [group],
-      preferredProjectRef: resolveThreadActionProjectRef({
+  ) =>
+    resolveSidebarGroupOrchestratorTarget({
+      group,
+      contextualProjectRef: resolveThreadActionProjectRef({
         ...newThreadContext,
         activeThread: newThreadContext.activeThread ?? undefined,
       }),
+      orchestratorIndex,
+      supportsOrchestration: (environmentId) =>
+        serverConfigs.get(environmentId)?.environment.capabilities.projectOrchestration === true,
+      isEnvironmentConnected: (environmentId) => connectedEnvironmentSet.has(environmentId),
+      existingOrchestratorOverride,
     });
-    const capableMember =
-      group.memberProjects.find(
-        (member) =>
-          serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
-          true,
-      ) ?? null;
-    const targetProject =
-      entry?.targetProject &&
-      serverConfigs.get(entry.targetProject.environmentId)?.environment.capabilities
-        .projectOrchestration === true
-        ? entry.targetProject
-        : (capableMember ?? entry?.targetProject ?? group);
-    const supportsOrchestration =
-      !group.isScratch &&
-      serverConfigs.get(targetProject.environmentId)?.environment.capabilities
-        .projectOrchestration === true;
-    return {
-      targetProject,
-      existingOrchestrator,
-      supportsOrchestration,
-    };
-  };
 
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
@@ -2948,7 +2927,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 isManagedWorker: isManagedWorkerThread(thread),
                 isMuted: thread.orchestratorMuted === true,
                 canAttach:
-                  !threadProject?.isScratch &&
+                  threadProject !== null &&
+                  !threadProject.isScratch &&
+                  canAttachThreadToOrchestrator(thread) &&
                   (supportsProjectOrchestration || existingProjectOrchestrator !== null),
               },
               canRename: !fromSearch,
@@ -3038,6 +3019,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             attemptUnpin(threadRef);
             return;
           case "attach-to-orchestrator": {
+            if (
+              threadProject === null ||
+              threadProject.isScratch ||
+              !canAttachThreadToOrchestrator(thread)
+            ) {
+              return;
+            }
             let orchestratorId = existingProjectOrchestrator?.id ?? null;
             if (orchestratorId === null) {
               const ensured = await ensureProjectOrchestrator({

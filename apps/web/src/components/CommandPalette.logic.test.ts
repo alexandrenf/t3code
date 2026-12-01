@@ -1140,4 +1140,39 @@ describe("resolveOrchestratorProjectTarget", () => {
       }),
     ).toBe(onlineB);
   });
+
+  it("prefers a connected active orchestrator over an offline one even when the offline checkout is contextual", () => {
+    const envOffline = EnvironmentId.make("env-offline");
+    const envOnline = EnvironmentId.make("env-online");
+    const offlineA = {
+      environmentId: envOffline,
+      id: ProjectId.make("app-a"),
+      orchestratorThreadId: ThreadId.make("orch-offline"),
+      archivedAt: null,
+    };
+    const onlineB = {
+      environmentId: envOnline,
+      id: ProjectId.make("app-b"),
+      orchestratorThreadId: ThreadId.make("orch-online"),
+      archivedAt: null,
+    };
+    const projectGroups = [
+      {
+        memberProjectRefs: [
+          { environmentId: envOffline, projectId: offlineA.id },
+          { environmentId: envOnline, projectId: onlineB.id },
+        ],
+      },
+    ];
+
+    expect(
+      resolveOrchestratorProjectTarget({
+        projects: [offlineA, onlineB],
+        projectGroups,
+        contextualProjectRef: { environmentId: envOffline, projectId: offlineA.id },
+        supportsOrchestration: () => true,
+        isEnvironmentConnected: (envId) => envId === envOnline,
+      }),
+    ).toBe(onlineB);
+  });
 });

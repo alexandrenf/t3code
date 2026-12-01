@@ -16,6 +16,7 @@ import {
   type ProjectPinnedContextEntry,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -42,10 +43,12 @@ const harness = vi.hoisted(() => ({
       value: undefined,
     }),
   ),
-  ensureOrchestrator: vi.fn(async (_args?: unknown, _call?: { readonly signal?: AbortSignal }) => ({
-    _tag: "Success" as const,
-    value: { threadId: ThreadId.make("orch-1") },
-  })),
+  ensureOrchestrator: vi.fn(
+    async (_args?: unknown, _call?: { readonly signal?: AbortSignal }): Promise<unknown> => ({
+      _tag: "Success" as const,
+      value: { threadId: ThreadId.make("orch-1") },
+    }),
+  ),
   updateProject: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const, value: undefined })),
   canOperate: true,
   keyboardHeight: 0,
@@ -644,21 +647,16 @@ describe("OrchestratorWorkerStrip and ManagedByOrchestratorBar", () => {
     expect(detachButton!.getAttribute("aria-busy")).toBeNull();
   });
 
-  it("aborts in-flight Fresh Session on unmount and skips selectDetail and Dialog.alert", async () => {
+  it("keeps Fresh Session RPC alive on unmount without signal, skips selectDetail, and still surfaces real failures via Dialog.alert", async () => {
     harness.selectDetail.mockClear();
     harness.dialogAlert.mockClear();
     harness.dialogConfirm.mockClear();
     harness.ensureOrchestrator.mockReset();
 
-    let capturedSignal: AbortSignal | undefined;
-    let resolveFreshSession:
-      | ((value: {
-          readonly _tag: "Success";
-          readonly value: { readonly threadId: ThreadId };
-        }) => void)
-      | null = null;
+    let capturedCall: { readonly signal?: AbortSignal } | undefined;
+    let resolveFreshSession: ((value: unknown) => void) | null = null;
     harness.ensureOrchestrator.mockImplementation((_args, call) => {
-      capturedSignal = call?.signal;
+      capturedCall = call;
       return new Promise((resolve) => {
         resolveFreshSession = resolve;
       });
@@ -686,14 +684,12 @@ describe("OrchestratorWorkerStrip and ManagedByOrchestratorBar", () => {
       harness.dialogConfirm.mock.calls[0]?.[0].onConfirm();
     });
     expect(harness.ensureOrchestrator).toHaveBeenCalledTimes(1);
-    expect(capturedSignal).toBeDefined();
-    expect(capturedSignal?.aborted).toBe(false);
+    expect(capturedCall?.signal).toBeUndefined();
 
     // Unmount while Fresh Session RPC is still in-flight.
     rendered[Symbol.dispose]();
-    expect(capturedSignal?.aborted).toBe(true);
 
-    // Settling after unmount must neither navigate nor alert.
+    // Settling with success after unmount must not navigate or alert.
     await act(async () => {
       resolveFreshSession?.({
         _tag: "Success",
@@ -702,19 +698,60 @@ describe("OrchestratorWorkerStrip and ManagedByOrchestratorBar", () => {
     });
     expect(harness.selectDetail).not.toHaveBeenCalled();
     expect(harness.dialogAlert).not.toHaveBeenCalled();
+
+    // Real server failures after unmount must still surface via root-hosted Dialog.alert.
+    harness.dialogConfirm.mockClear();
+    let resolveFailedFreshSession: ((value: unknown) => void) | null = null;
+    harness.ensureOrchestrator.mockImplementation((_args, call) => {
+      capturedCall = call;
+      return new Promise((resolve) => {
+        resolveFailedFreshSession = resolve;
+      });
+    });
+
+    const failingRender = renderElement(
+      <OrchestratorWorkerStrip
+        environmentId={environmentId}
+        projectId={projectId}
+        orchestratorThreadId={orchestratorId}
+        canOperateThread
+      />,
+    );
+    const failingButton = failingRender.container.querySelector(
+      'button[aria-label="Start fresh orchestrator session"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => failingButton!.click());
+    await act(async () => {
+      harness.dialogConfirm.mock.calls[0]?.[0].onConfirm();
+    });
+    expect(capturedCall?.signal).toBeUndefined();
+
+    failingRender[Symbol.dispose]();
+    await act(async () => {
+      resolveFailedFreshSession?.({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("fresh session rejected")),
+      });
+    });
+    expect(harness.selectDetail).not.toHaveBeenCalled();
+    expect(harness.dialogAlert).toHaveBeenCalledWith(
+      "Could not start fresh session",
+      "fresh session rejected",
+    );
   });
 
-  it("aborts in-flight worker metadata mutation on unmount without showing Dialog.alert", async () => {
+  it("keeps Mute and Detach RPCs alive on unmount without signal and still surfaces real failures via Dialog.alert", async () => {
     harness.dialogAlert.mockClear();
+    harness.dialogConfirm.mockClear();
     harness.updateMetadata.mockReset();
 
-    let capturedSignal: AbortSignal | undefined;
+    let capturedMuteCall: { readonly signal?: AbortSignal } | undefined;
     let resolveMute: ((value: unknown) => void) | null = null;
     harness.updateMetadata.mockImplementation((_args, call) => {
-      capturedSignal = call?.signal;
+      capturedMuteCall = call;
       return new Promise((resolve) => {
         resolveMute = resolve;
-      }) as ReturnType<typeof harness.updateMetadata>;
+      });
     });
 
     const rendered = renderElement(
@@ -733,15 +770,68 @@ describe("OrchestratorWorkerStrip and ManagedByOrchestratorBar", () => {
     expect(muteButton).not.toBeNull();
 
     await act(async () => muteButton!.click());
-    expect(capturedSignal?.aborted).toBe(false);
+    expect(harness.updateMetadata).toHaveBeenCalledTimes(1);
+    expect(capturedMuteCall?.signal).toBeUndefined();
 
     rendered[Symbol.dispose]();
-    expect(capturedSignal?.aborted).toBe(true);
 
     await act(async () => {
-      resolveMute?.({ _tag: "Failure", cause: new Error("boom") });
+      resolveMute?.({ _tag: "Failure", cause: Cause.fail(new Error("boom")) });
     });
-    expect(harness.dialogAlert).not.toHaveBeenCalled();
+    expect(harness.dialogAlert).toHaveBeenCalledWith("Could not mute orchestrator updates", "boom");
+
+    // Dismissing ProjectWorkersSheet after confirming Detach must also leave the RPC uncancelled and surface failures.
+    harness.dialogAlert.mockClear();
+    harness.dialogConfirm.mockClear();
+    harness.updateMetadata.mockReset();
+
+    let capturedDetachCall: { readonly signal?: AbortSignal } | undefined;
+    let resolveDetach: ((value: unknown) => void) | null = null;
+    harness.updateMetadata.mockImplementation((_args, call) => {
+      capturedDetachCall = call;
+      return new Promise((resolve) => {
+        resolveDetach = resolve;
+      });
+    });
+
+    harness.canOperate = true;
+    harness.threads = [
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: workerId,
+        title: "Worker Alpha",
+        managedByThreadId: orchestratorId,
+      }),
+    ];
+
+    const sheetRendered = renderElement(
+      <ProjectWorkersSheet
+        route={{ params: { environmentId, threadId: orchestratorId } } as never}
+      />,
+    );
+    const detachButton = sheetRendered.container.querySelector(
+      'button[aria-label="Detach Worker Alpha from Orchestrator"]',
+    ) as HTMLButtonElement | null;
+    expect(detachButton).not.toBeNull();
+
+    await act(async () => detachButton!.click());
+    expect(harness.dialogConfirm).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      harness.dialogConfirm.mock.calls[0]?.[0].onConfirm();
+    });
+    expect(harness.updateMetadata).toHaveBeenCalledTimes(1);
+    expect(capturedDetachCall?.signal).toBeUndefined();
+
+    sheetRendered[Symbol.dispose]();
+
+    await act(async () => {
+      resolveDetach?.({ _tag: "Failure", cause: Cause.fail(new Error("detach failed")) });
+    });
+    expect(harness.dialogAlert).toHaveBeenCalledWith(
+      "Could not detach from Orchestrator",
+      "detach failed",
+    );
   });
 });
 

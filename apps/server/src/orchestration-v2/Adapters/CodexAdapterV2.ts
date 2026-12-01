@@ -911,6 +911,53 @@ function codexCyberAccess(
   return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
 }
 
+const buildCodexTurnAdditionalContext = (input: {
+  readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly modelSelection: ModelSelection;
+  readonly effort: CodexSchema.V2TurnStartParams__ReasoningEffort | null | undefined;
+  readonly hasT3Mcp?: boolean;
+  readonly agentFeedback?: AgentFeedbackMode;
+  readonly browserToolsAvailable?: boolean;
+  readonly deviceToolsAvailable?: boolean;
+  readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
+}): CodexTurnStartParams["additionalContext"] => {
+  // App-owned instructions use developer framing; unspecified/MCP entries stay quoted user input.
+  const appContext = Object.fromEntries(
+    (input.appContext ?? []).map((entry) => [
+      entry.key,
+      {
+        kind: entry.kind === "application" ? ("application" as const) : ("untrusted" as const),
+        value: entry.text,
+      },
+    ]),
+  );
+  const t3Context =
+    input.hasT3Mcp === true
+      ? buildCodexAdditionalContext(
+          {
+            model: input.modelSelection.model,
+            reasoningEffort: input.effort ?? undefined,
+            agentFeedback: input.agentFeedback ?? "off",
+          },
+          {
+            browser: input.browserToolsAvailable ?? true,
+            device: input.deviceToolsAvailable ?? false,
+          },
+        )
+      : undefined;
+  // Its own entry, so the folder list reaches the model without T3 Code's MCP tools too.
+  const workspaceInstructions = buildWorkspaceInstructions(input.runtimePolicy);
+  const workspaceContext =
+    workspaceInstructions === ""
+      ? undefined
+      : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+  return t3Context === undefined &&
+    workspaceContext === undefined &&
+    Object.keys(appContext).length === 0
+    ? undefined
+    : { ...t3Context, ...workspaceContext, ...appContext };
+};
+
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTurnStartParams")(
   function* (input: {
     readonly nativeThreadId: string;
@@ -965,42 +1012,20 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             getModelSelectionStringOptionValue(input.modelSelection, "cyberAccessProgram"),
             input.cyberAccess.defaultProgram,
           ].find(isCodexCyberAccessProgram);
-    // App-owned instructions use developer framing; unspecified/MCP entries stay quoted user input.
-    const appContext = Object.fromEntries(
-      (input.appContext ?? []).map((entry) => [
-        entry.key,
-        {
-          kind: entry.kind === "application" ? ("application" as const) : ("untrusted" as const),
-          value: entry.text,
-        },
-      ]),
-    );
-    const t3Context =
-      input.hasT3Mcp === true
-        ? buildCodexAdditionalContext(
-            {
-              model: input.modelSelection.model,
-              reasoningEffort: effort ?? undefined,
-              agentFeedback: input.agentFeedback ?? "off",
-            },
-            {
-              browser: input.browserToolsAvailable ?? true,
-              device: input.deviceToolsAvailable ?? false,
-            },
-          )
-        : undefined;
-    // Its own entry, so the folder list reaches the model without T3 Code's MCP tools too.
-    const workspaceInstructions = buildWorkspaceInstructions(input.runtimePolicy);
-    const workspaceContext =
-      workspaceInstructions === ""
-        ? undefined
-        : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
-    const additionalContext =
-      t3Context === undefined &&
-      workspaceContext === undefined &&
-      Object.keys(appContext).length === 0
-        ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+    const additionalContext = buildCodexTurnAdditionalContext({
+      runtimePolicy: input.runtimePolicy,
+      modelSelection: input.modelSelection,
+      effort,
+      ...(input.hasT3Mcp === undefined ? {} : { hasT3Mcp: input.hasT3Mcp }),
+      ...(input.agentFeedback === undefined ? {} : { agentFeedback: input.agentFeedback }),
+      ...(input.browserToolsAvailable === undefined
+        ? {}
+        : { browserToolsAvailable: input.browserToolsAvailable }),
+      ...(input.deviceToolsAvailable === undefined
+        ? {}
+        : { deviceToolsAvailable: input.deviceToolsAvailable }),
+      ...(input.appContext === undefined ? {} : { appContext: input.appContext }),
+    });
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -8625,6 +8650,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           compactThread: Effect.fn("CodexAdapterV2.compactThread")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
+              const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+              const selectedEffort =
+                getModelSelectionStringOptionValue(turnInput.modelSelection, "reasoningEffort") ??
+                codexDefaultReasoningEffortOverride(turnInput.modelSelection.model);
+              const effort =
+                selectedEffort === undefined
+                  ? undefined
+                  : yield* decodeTurnReasoningEffort(selectedEffort);
+              const additionalContext = buildCodexTurnAdditionalContext({
+                runtimePolicy: turnInput.runtimePolicy,
+                modelSelection: turnInput.modelSelection,
+                effort,
+                hasT3Mcp: mcpSession !== undefined,
+                agentFeedback: turnInput.agentFeedback ?? "off",
+                browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
+                deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
+                ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
+              });
+              yield* Ref.update(additionalContextByThread, (current) => {
+                const next = new Map(current);
+                if (additionalContext !== undefined) next.set(threadId, additionalContext);
+                else next.delete(threadId);
+                return next;
+              });
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),
               );

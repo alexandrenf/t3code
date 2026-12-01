@@ -111,7 +111,7 @@ import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
-import { deriveHomeEmptyState } from "./home-empty-state";
+import { deriveHomeEmptyState, hasHomeThreadListContent } from "./home-empty-state";
 
 const EMPTY_SCOPED_PROJECT_REFS: ReadonlyArray<{
   readonly environmentId: EnvironmentId;
@@ -681,10 +681,12 @@ export function HomeScreen(props: HomeScreenProps) {
     workingShelfEnabled,
   };
 
-  const hasAnyThreads =
-    props.threads.some((thread) => thread.archivedAt === null) ||
-    props.pendingTasks.length > 0 ||
-    threadListV2Layout.settledCount > 0;
+  const hasAnyThreads = hasHomeThreadListContent({
+    threads: props.threads,
+    pendingTaskCount: props.pendingTasks.length,
+    settledCount: threadListV2Layout.settledCount,
+    hasOrchestratorInitRow: orchestratorInitProject !== null,
+  });
   // A hidden list gets no layout, so it never reports its rows as laid out.
   const hasRowsToLayOut = props.visible && hasAnyThreads && threadListV2Items.length > 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit

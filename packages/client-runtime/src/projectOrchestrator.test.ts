@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildOrchestratorSummaryItems,
+  canAttachThreadToOrchestrator,
   getOrchestratorWorkers,
   getProjectOrchestratorFromIndex,
   getProjectOrchestratorThread,
@@ -273,5 +274,86 @@ describe("projectOrchestrator helpers", () => {
       { status: "working", count: 2 },
       { status: "ready", count: 1 },
     ]);
+  });
+
+  it("canAttachThreadToOrchestrator mirrors server workerBindingRejectionReason", () => {
+    const standard = makeShell({ id: ThreadId.make("t-std") });
+    expect(canAttachThreadToOrchestrator(null)).toBe(false);
+    expect(canAttachThreadToOrchestrator(undefined)).toBe(false);
+    expect(canAttachThreadToOrchestrator(standard)).toBe(true);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({ id: ThreadId.make("t-orch"), role: "orchestrator" }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({ id: ThreadId.make("t-worker"), managedByThreadId: orchestratorId }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({ id: ThreadId.make("t-arch"), archivedAt: "2026-11-30T01:00:00.000Z" }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({ id: ThreadId.make("t-del"), deletedAt: "2026-11-30T01:00:00.000Z" }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({
+          id: ThreadId.make("t-sub"),
+          lineage: {
+            rootThreadId: orchestratorId,
+            parentThreadId: orchestratorId,
+            relationshipToParent: "subagent",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({
+          id: ThreadId.make("t-side"),
+          lineage: {
+            rootThreadId: orchestratorId,
+            parentThreadId: orchestratorId,
+            relationshipToParent: null,
+            sideChat: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({
+          id: ThreadId.make("t-wf-step"),
+          lineage: {
+            rootThreadId: ThreadId.make("t-wf-step"),
+            parentThreadId: null,
+            relationshipToParent: null,
+            workflowStep: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({
+          id: ThreadId.make("t-delegated"),
+          delegatedFrom: {} as NonNullable<EnvironmentThreadShell["delegatedFrom"]>,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      canAttachThreadToOrchestrator(
+        makeShell({
+          id: ThreadId.make("t-wf-run"),
+          workflowRun: {} as NonNullable<EnvironmentThreadShell["workflowRun"]>,
+        }),
+      ),
+    ).toBe(false);
   });
 });

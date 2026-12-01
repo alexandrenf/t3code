@@ -27,10 +27,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { deriveOrchestratorWorkerStripModel } from "./orchestratorWorkerStrip.logic";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
-import {
-  useMountAbortControllerRef,
-  useWorkerOrchestratorActions,
-} from "./useWorkerOrchestratorActions";
+import { useMountedRef, useWorkerOrchestratorActions } from "./useWorkerOrchestratorActions";
 
 const PILL_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
 
@@ -105,7 +102,7 @@ export function OrchestratorWorkerStrip(props: {
     reportFailure: false,
   });
   const [freshSessionBusy, setFreshSessionBusy] = useState(false);
-  const freshSessionAbortRef = useMountAbortControllerRef();
+  const mountedRef = useMountedRef();
 
   const openWorker = (worker: EnvironmentThreadShell) => {
     void Haptics.selectionAsync();
@@ -135,8 +132,7 @@ export function OrchestratorWorkerStrip(props: {
   };
 
   const handleFreshSession = () => {
-    const controller = freshSessionAbortRef.current;
-    if (freshSessionBusy || !props.canOperateThread || !controller || controller.signal.aborted) {
+    if (freshSessionBusy || !props.canOperateThread || !mountedRef.current) {
       return;
     }
     Dialog.confirm({
@@ -146,19 +142,16 @@ export function OrchestratorWorkerStrip(props: {
       ),
       confirmText: gt("Fresh session"),
       onConfirm: () => {
-        const activeController = freshSessionAbortRef.current;
-        if (!activeController || activeController.signal.aborted) return;
-        const { signal } = activeController;
-        setFreshSessionBusy(true);
-        void ensureOrchestrator(
-          {
-            environmentId: props.environmentId,
-            input: { projectId: props.projectId, freshSession: true },
-          },
-          { signal },
-        ).then((result) => {
-          if (signal.aborted) return;
-          setFreshSessionBusy(false);
+        if (mountedRef.current) {
+          setFreshSessionBusy(true);
+        }
+        void ensureOrchestrator({
+          environmentId: props.environmentId,
+          input: { projectId: props.projectId, freshSession: true },
+        }).then((result) => {
+          if (mountedRef.current) {
+            setFreshSessionBusy(false);
+          }
           if (result._tag === "Failure") {
             if (!isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
@@ -171,7 +164,7 @@ export function OrchestratorWorkerStrip(props: {
             }
             return;
           }
-          if (result.value.threadId !== props.orchestratorThreadId) {
+          if (mountedRef.current && result.value.threadId !== props.orchestratorThreadId) {
             selectDetail({
               name: "Thread",
               params: {

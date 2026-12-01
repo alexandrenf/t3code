@@ -988,12 +988,22 @@ export function resolveOrchestratorProjectTarget<
     const eligibleCandidates = candidates.filter(eligible);
     if (eligibleCandidates.length === 0) return null;
 
-    // Prefer a checkout that already has an active orchestrator to avoid split-brain duplicates.
+    // Prefer a checkout that already has an active orchestrator to avoid split-brain duplicates,
+    // preferring a connected checkout when multiple checkouts have active orchestrators.
     const withOrchestrator = eligibleCandidates.filter(hasOrchestrator);
     if (withOrchestrator.length > 0) {
+      const connectedWithOrchestrator = withOrchestrator.filter((project) =>
+        isConnected(project.environmentId),
+      );
+      if (connectedWithOrchestrator.length > 0) {
+        return (
+          connectedWithOrchestrator.find((project) => matchesRef(project, preferredRef)) ??
+          connectedWithOrchestrator[0] ??
+          null
+        );
+      }
       return (
         withOrchestrator.find((project) => matchesRef(project, preferredRef)) ??
-        withOrchestrator.find((project) => isConnected(project.environmentId)) ??
         withOrchestrator[0] ??
         null
       );

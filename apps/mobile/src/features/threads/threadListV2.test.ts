@@ -13,7 +13,10 @@ import {
   type PendingThreadOrder,
   type ThreadMoveAvailability,
 } from "./threadOrder";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { canSnooze, resolveSnoozePresets } from "@t3tools/client-runtime/state/thread-settled";
 import {
   CommandId,
@@ -31,12 +34,15 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
+import { hasHomeThreadListContent } from "../home/home-empty-state";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
+  buildOrchestratorThreadMenuActions,
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
   layoutThreadListV2RowMenuActions,
+  resolveOrchestratorInitProject,
   resolveThreadListV2SnoozeMenuSelection,
   resolveThreadListV2SwipeActions,
   resolveThreadListV2SnoozePresets,
@@ -1953,5 +1959,153 @@ describe("queued messages keep a settled thread active", () => {
       ["settled", "slim"],
     ]);
     expect(layout.settledCount).toBe(1);
+  });
+});
+
+describe("buildOrchestratorThreadMenuActions", () => {
+  it("offers Attach to Orchestrator for eligible regular threads", () => {
+    const regular = makeThread({ id: ThreadId.make("regular"), title: "Regular thread" });
+    expect(
+      buildOrchestratorThreadMenuActions({
+        thread: regular,
+        projectOrchestrationSupported: true,
+        isScratchProject: false,
+      }).map((action) => action.id),
+    ).toEqual(["orchestrator:attach"]);
+  });
+
+  it("omits Attach to Orchestrator for subagent, side chat, workflow, delegated, archived, and deleted threads", () => {
+    const parentId = ThreadId.make("parent-1");
+    const ineligibleThreads = [
+      makeThread({
+        id: ThreadId.make("subagent"),
+        title: "Subagent",
+        lineage: {
+          parentThreadId: parentId,
+          rootThreadId: parentId,
+          relationshipToParent: "subagent",
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("side-chat"),
+        title: "Side chat",
+        lineage: {
+          parentThreadId: parentId,
+          rootThreadId: parentId,
+          relationshipToParent: null,
+          sideChat: true,
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("workflow-run"),
+        title: "Workflow run",
+        workflowRun: {
+          environmentId,
+          runId: "workflow-run-1",
+          workflow: "deploy",
+          step: "step-1",
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("workflow-step"),
+        title: "Workflow step",
+        lineage: {
+          parentThreadId: parentId,
+          rootThreadId: parentId,
+          relationshipToParent: null,
+          workflowStep: true,
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("delegated"),
+        title: "Delegated",
+        delegatedFrom: {
+          environmentId,
+          threadId: parentId,
+          title: "Parent",
+        },
+      }),
+      makeThread({
+        id: ThreadId.make("archived"),
+        title: "Archived",
+        archivedAt: NOW,
+      }),
+      makeThread({
+        id: ThreadId.make("deleted"),
+        title: "Deleted",
+        deletedAt: NOW,
+      }),
+    ];
+
+    for (const thread of ineligibleThreads) {
+      expect(
+        buildOrchestratorThreadMenuActions({
+          thread,
+          projectOrchestrationSupported: true,
+          isScratchProject: false,
+        }),
+      ).toEqual([]);
+    }
+  });
+});
+
+describe("HomeScreen empty project orchestrator initialization row", () => {
+  it("renders the orchestrator init row for a newly selected capable project with zero threads while keeping unfiltered empty workspaces on EmptyState", () => {
+    const projectId = ProjectId.make("project-new");
+    const project: EnvironmentProject = {
+      environmentId,
+      id: projectId,
+      title: "New Project",
+      workspaceRoot: "/repo/new-project",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+    const projectByKey = new Map<string, EnvironmentProject>([
+      [`${environmentId}:${projectId}`, project],
+    ]);
+    const capableIds = new Set([environmentId]);
+
+    const scopedInitProject = resolveOrchestratorInitProject({
+      searchQuery: "",
+      projectRefs: [{ environmentId, projectId }],
+      projectByKey,
+      threads: [],
+      projectOrchestrationEnvironmentIds: capableIds,
+    });
+    expect(scopedInitProject).toBe(project);
+    expect(
+      hasHomeThreadListContent({
+        threads: [],
+        pendingTaskCount: 0,
+        settledCount: 0,
+        hasOrchestratorInitRow: scopedInitProject !== null,
+      }),
+    ).toBe(true);
+
+    const listItems = buildThreadListV2ListItems({
+      items: [],
+      pendingTasks: [],
+      orchestratorInitProject: scopedInitProject,
+    });
+    expect(listItems.map((item) => item.type)).toEqual(["v2-orchestrator-init"]);
+
+    const unfilteredInitProject = resolveOrchestratorInitProject({
+      searchQuery: "",
+      projectRefs: null,
+      projectByKey,
+      threads: [],
+      projectOrchestrationEnvironmentIds: capableIds,
+    });
+    expect(unfilteredInitProject).toBeNull();
+    expect(
+      hasHomeThreadListContent({
+        threads: [],
+        pendingTaskCount: 0,
+        settledCount: 0,
+        hasOrchestratorInitRow: unfilteredInitProject !== null,
+      }),
+    ).toBe(false);
   });
 });

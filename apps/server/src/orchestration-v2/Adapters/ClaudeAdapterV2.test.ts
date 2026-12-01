@@ -8103,6 +8103,114 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect(
+    "clears delivered appContext on /clear system/init session transition without conversation_reset",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions();
+        const roleEntry = {
+          key: "t3_project_orchestrator_role",
+          text: "You are the Project Orchestrator.",
+          kind: "application" as const,
+        };
+        const lastOffered = () => {
+          const content = harness.offeredMessages.at(-1)?.message.content;
+          return typeof content === "string"
+            ? content
+            : (content ?? []).map((block) => (block.type === "text" ? block.text : "")).join("\n");
+        };
+        const latestProviderThread = (): OrchestrationV2ProviderThread => {
+          const event = harness.events.findLast(
+            (candidate) => candidate.type === "provider_thread.updated",
+          );
+          return event?.type === "provider_thread.updated"
+            ? event.providerThread
+            : harness.providerThread;
+        };
+
+        // Turn 0 delivers appContext and records claudeDeliveredAppContext in nativeMetadata.
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("clear-app-ctx-0"),
+            providerTurnOrdinal: 0,
+            text: "Start session",
+            attachments: [],
+          }),
+          appContext: [roleEntry],
+        });
+        assert.include(
+          lastOffered(),
+          "<t3_project_orchestrator_role>You are the Project Orchestrator.</t3_project_orchestrator_role>",
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "clear-app-ctx-result-0", result: "Ready." }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        assert.isDefined(latestProviderThread().nativeMetadata?.claudeDeliveredAppContext);
+
+        // Turn 1 runs /clear with an appContext offer; Claude emits system/init with a new session_id (no conversation_reset).
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: latestProviderThread(),
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("clear-app-ctx-1"),
+            providerTurnOrdinal: 1,
+            text: "/clear",
+            attachments: [],
+          }),
+          appContext: [roleEntry, { key: "mcp_app_item-1", text: "Pre-clear note" }],
+        });
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            session_id: "cleared-session-init-only",
+            uuid: "00000000-0000-4000-8000-000000000701",
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "clear-app-ctx-result-1", result: "" }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+
+        const afterClear = latestProviderThread();
+        assert.equal(afterClear.nativeThreadRef?.nativeId, "cleared-session-init-only");
+        assert.isUndefined(afterClear.nativeMetadata?.claudeDeliveredAppContext);
+
+        // Turn 2 on the cleared session must re-inject appContext.
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: afterClear,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("clear-app-ctx-2"),
+            providerTurnOrdinal: 2,
+            text: "Continue after clear",
+            attachments: [],
+          }),
+          appContext: [roleEntry],
+        });
+        assert.include(
+          lastOffered(),
+          "<t3_project_orchestrator_role>You are the Project Orchestrator.</t3_project_orchestrator_role>",
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // regression: #42982 a server restart resent every stored note to a session that already had it
   it.effect("does not resend an MCP app note Claude already has after the adapter restarts", () =>
     Effect.gen(function* () {

@@ -2,7 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspaceModel";
-import { deriveHomeEmptyState } from "./home-empty-state";
+import { deriveHomeEmptyState, hasHomeThreadListContent } from "./home-empty-state";
 
 function connectingEnvironment(
   connectionState: "connecting" | "reconnecting",
@@ -100,5 +100,29 @@ describe("home empty state", () => {
   ] as const)("%s", (_name, state, projectCount, expected) => {
     const { title, loading, showsAddEnvironment } = deriveHomeEmptyState(state, projectCount);
     expect({ title, loading, showsAddEnvironment }).toEqual(expected);
+  });
+});
+
+describe("hasHomeThreadListContent", () => {
+  it("treats an orchestrator init row as list content even with zero unarchived threads", () => {
+    expect(
+      hasHomeThreadListContent({
+        threads: [{ archivedAt: "2026-06-01T00:00:00.000Z" }],
+        pendingTaskCount: 0,
+        settledCount: 0,
+        hasOrchestratorInitRow: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps unfiltered empty workspaces on the global empty state when no init row applies", () => {
+    expect(
+      hasHomeThreadListContent({
+        threads: [{ archivedAt: "2026-06-01T00:00:00.000Z" }],
+        pendingTaskCount: 0,
+        settledCount: 0,
+        hasOrchestratorInitRow: false,
+      }),
+    ).toBe(false);
   });
 });

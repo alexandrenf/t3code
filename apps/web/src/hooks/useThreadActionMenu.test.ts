@@ -17,9 +17,68 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const defaultThread = () => ({
+  id: "thread",
+  environmentId: "secondary",
+  projectId: "project",
+  title: "Thread",
+  branch: "main",
+  worktreePath: null,
+  runtime: null,
+  latestRun: null,
+  role: "standard" as const,
+  managedByThreadId: null as string | null,
+  archivedAt: null as string | null,
+  deletedAt: null as string | null,
+  delegatedFrom: null as { readonly threadId: string } | null,
+  workflowRun: null as { readonly id: string } | null,
+  lineage: {
+    parentThreadId: null as string | null,
+    rootThreadId: null as string | null,
+    relationshipToParent: null as "subagent" | null,
+    sideChat: false,
+    workflowStep: false,
+  },
+});
+
+const defaultProjects = (): ReadonlyArray<{
+  readonly id: string;
+  readonly environmentId: string;
+  readonly isScratch?: boolean;
+}> => [{ id: "project", environmentId: "secondary" }];
+
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   supportsProjectOrchestration: false,
+  thread: {
+    id: "thread",
+    environmentId: "secondary",
+    projectId: "project",
+    title: "Thread",
+    branch: "main",
+    worktreePath: null,
+    runtime: null,
+    latestRun: null,
+    role: "standard" as const,
+    managedByThreadId: null as string | null,
+    archivedAt: null as string | null,
+    deletedAt: null as string | null,
+    delegatedFrom: null as { readonly threadId: string } | null,
+    workflowRun: null as { readonly id: string } | null,
+    lineage: {
+      parentThreadId: null as string | null,
+      rootThreadId: null as string | null,
+      relationshipToParent: null as "subagent" | null,
+      sideChat: false,
+      workflowStep: false,
+    },
+  },
+  projects: [{ id: "project", environmentId: "secondary" }] as ReadonlyArray<{
+    readonly id: string;
+    readonly environmentId: string;
+    readonly isScratch?: boolean;
+  }>,
+  ensureProjectOrchestratorCalls: 0,
   effects: [] as string[],
   completed: deferred<void>(),
   show: vi.fn<
@@ -56,18 +115,9 @@ vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
   readEnvironmentSupportsProjectOrchestration: () => state.supportsProjectOrchestration,
-  readThreadShell: () => ({
-    id: "thread",
-    environmentId: "secondary",
-    projectId: "project",
-    title: "Thread",
-    branch: "main",
-    worktreePath: null,
-    runtime: null,
-    latestRun: null,
-  }),
+  readThreadShell: () => state.thread,
   readThreadShells: () => [],
-  useProjects: () => [{ id: "project", environmentId: "secondary" }],
+  useProjects: () => state.projects,
 }));
 vi.mock("../state/projects", () => ({
   projectEnvironment: { ensureOrchestrator: "ensureOrchestrator" },
@@ -75,7 +125,12 @@ vi.mock("../state/projects", () => ({
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
 vi.mock("../state/use-atom-command", () => ({
-  useAtomCommand: () => async () => {
+  useAtomCommand: (command: unknown) => async () => {
+    if (command === "ensureOrchestrator") {
+      state.ensureProjectOrchestratorCalls += 1;
+      recordEffect("ensureOrchestrator");
+      return AsyncResult.success({ threadId: "orch-1" });
+    }
     recordEffect("metadata");
     return AsyncResult.success(undefined);
   },
@@ -172,6 +227,9 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.supportsProjectOrchestration = false;
+  state.thread = defaultThread();
+  state.projects = defaultProjects();
+  state.ensureProjectOrchestratorCalls = 0;
   state.effects = [];
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -213,4 +271,82 @@ describe("thread menu permissions", () => {
     state.supportsProjectOrchestration = true;
     expect(menu.readMenu()?.items.some((item) => item.id === "attach-to-orchestrator")).toBe(true);
   });
+
+  it.each([
+    {
+      label: "subagent thread",
+      setup: () => {
+        state.thread = {
+          ...defaultThread(),
+          lineage: { ...defaultThread().lineage, relationshipToParent: "subagent" },
+        };
+      },
+    },
+    {
+      label: "side chat thread",
+      setup: () => {
+        state.thread = {
+          ...defaultThread(),
+          lineage: { ...defaultThread().lineage, sideChat: true },
+        };
+      },
+    },
+    {
+      label: "workflowRun thread",
+      setup: () => {
+        state.thread = {
+          ...defaultThread(),
+          workflowRun: { id: "wf-run-1" },
+        };
+      },
+    },
+    {
+      label: "workflowStep thread",
+      setup: () => {
+        state.thread = {
+          ...defaultThread(),
+          lineage: { ...defaultThread().lineage, workflowStep: true },
+        };
+      },
+    },
+    {
+      label: "delegatedFrom thread",
+      setup: () => {
+        state.thread = {
+          ...defaultThread(),
+          delegatedFrom: { threadId: "parent-thread" },
+        };
+      },
+    },
+    {
+      label: "archived thread",
+      setup: () => {
+        state.thread = {
+          ...defaultThread(),
+          archivedAt: "2026-08-01T00:00:00.000Z",
+        };
+      },
+    },
+    {
+      label: "projectless thread",
+      setup: () => {
+        state.projects = [];
+      },
+    },
+  ])(
+    "omits attach-to-orchestrator and never calls ensureProjectOrchestrator for $label",
+    async ({ setup }) => {
+      state.granted.add("secondary");
+      state.supportsProjectOrchestration = true;
+      setup();
+
+      const menu = createMenu().readMenu();
+      expect(menu).not.toBeNull();
+      expect(menu!.items.some((item) => item.id === "attach-to-orchestrator")).toBe(false);
+
+      await menu!.run("attach-to-orchestrator");
+      expect(state.ensureProjectOrchestratorCalls).toBe(0);
+      expect(state.effects).toEqual([]);
+    },
+  );
 });

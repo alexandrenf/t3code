@@ -15,6 +15,35 @@ export function isManagedWorkerThread(
   return thread?.managedByThreadId !== undefined && thread.managedByThreadId !== null;
 }
 
+export function canAttachThreadToOrchestrator(
+  thread:
+    | Pick<
+        EnvironmentThreadShell,
+        | "role"
+        | "managedByThreadId"
+        | "archivedAt"
+        | "deletedAt"
+        | "delegatedFrom"
+        | "workflowRun"
+        | "lineage"
+      >
+    | null
+    | undefined,
+): boolean {
+  if (!thread) return false;
+  return (
+    thread.role !== "orchestrator" &&
+    (thread.managedByThreadId === undefined || thread.managedByThreadId === null) &&
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    thread.delegatedFrom === null &&
+    thread.workflowRun === null &&
+    thread.lineage.workflowStep !== true &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true
+  );
+}
+
 export interface ProjectOrchestratorIndex {
   readonly byThreadKey: ReadonlyMap<string, EnvironmentThreadShell>;
   readonly byProjectKey: ReadonlyMap<string, EnvironmentThreadShell>;

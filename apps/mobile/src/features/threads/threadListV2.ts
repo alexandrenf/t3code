@@ -14,6 +14,7 @@ import {
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  canAttachThreadToOrchestrator,
   getProjectOrchestratorThread,
   isManagedWorkerThread,
   isOrchestratorThread,
@@ -196,7 +197,14 @@ export function buildOrchestratorThreadMenuActions(
   input: {
     readonly thread: Pick<
       EnvironmentThreadShell,
-      "role" | "managedByThreadId" | "orchestratorMuted"
+      | "role"
+      | "managedByThreadId"
+      | "orchestratorMuted"
+      | "archivedAt"
+      | "deletedAt"
+      | "delegatedFrom"
+      | "workflowRun"
+      | "lineage"
     >;
     readonly projectOrchestrationSupported?: boolean;
     readonly isScratchProject?: boolean;
@@ -220,7 +228,11 @@ export function buildOrchestratorThreadMenuActions(
       },
     ];
   }
-  if (input.projectOrchestrationSupported === false || input.isScratchProject === true) {
+  if (
+    input.projectOrchestrationSupported === false ||
+    input.isScratchProject === true ||
+    !canAttachThreadToOrchestrator(input.thread)
+  ) {
     return [];
   }
   return [

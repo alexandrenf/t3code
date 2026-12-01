@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  canAttachThreadToOrchestrator,
   getProjectOrchestratorThread,
   isManagedWorkerThread,
   isOrchestratorThread,
@@ -183,7 +184,9 @@ export function useThreadActionMenu(input: {
         isManagedWorker: isManagedWorkerThread(thread),
         isMuted: thread.orchestratorMuted === true,
         canAttach:
-          !threadProject?.isScratch &&
+          threadProject !== null &&
+          !threadProject.isScratch &&
+          canAttachThreadToOrchestrator(thread) &&
           (supportsProjectOrchestration || existingProjectOrchestrator !== null),
       },
     });
@@ -282,6 +285,13 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "attach-to-orchestrator": {
+          if (
+            threadProject === null ||
+            threadProject.isScratch ||
+            !canAttachThreadToOrchestrator(thread)
+          ) {
+            return;
+          }
           let orchestratorId = existingProjectOrchestrator?.id ?? null;
           if (orchestratorId === null) {
             const ensured = await ensureProjectOrchestrator({

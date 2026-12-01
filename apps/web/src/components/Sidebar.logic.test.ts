@@ -1,3 +1,4 @@
+import { indexProjectOrchestrators } from "@t3tools/client-runtime/project-orchestrator";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isThreadWorking as isSidebarThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
@@ -30,6 +31,7 @@ import {
   shouldRecedeSidebarThread,
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
+  resolveSidebarGroupOrchestratorTarget,
   planSidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
@@ -2269,5 +2271,148 @@ describe("resolveSidebarRowAccessibility", () => {
       label: "Worker 1, Orchestrator updates muted, t3code",
       current: undefined,
     });
+  });
+});
+
+describe("resolveSidebarGroupOrchestratorTarget", () => {
+  const envOffline = EnvironmentId.make("env-offline");
+  const envOnline = EnvironmentId.make("env-online");
+
+  function makeMember(input: {
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+    readonly archivedAt?: string | null;
+    readonly orchestratorThreadId?: ThreadId | null;
+    readonly isScratch?: boolean;
+  }) {
+    return {
+      environmentId: input.environmentId,
+      id: input.id,
+      title: "App",
+      workspaceRoot: "/repo/app",
+      repositoryIdentity: null,
+      defaultModelSelection: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      scripts: [],
+      archivedAt: input.archivedAt ?? null,
+      orchestratorThreadId: input.orchestratorThreadId ?? null,
+      ...(input.isScratch ? { isScratch: true as const } : {}),
+      physicalProjectKey: `${input.environmentId}:${input.id}`,
+      environmentLabel: null,
+    };
+  }
+
+  function makeOrchestratorShell(input: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly id: ThreadId;
+  }) {
+    return presentThreadShell(input.environmentId, {
+      ...makeThreadFixture().source,
+      id: input.id,
+      projectId: input.projectId,
+      title: "Orchestrator",
+      role: "orchestrator",
+    });
+  }
+
+  it("selects the connected capable checkout over an offline cached checkout in a 2-env group", () => {
+    const checkoutA = makeMember({ environmentId: envOffline, id: ProjectId.make("app-a") });
+    const checkoutB = makeMember({ environmentId: envOnline, id: ProjectId.make("app-b") });
+    const group = {
+      environmentId: checkoutA.environmentId,
+      id: checkoutA.id,
+      memberProjects: [checkoutA, checkoutB],
+    };
+
+    const result = resolveSidebarGroupOrchestratorTarget({
+      group,
+      contextualProjectRef: { environmentId: envOffline, projectId: checkoutA.id },
+      orchestratorIndex: indexProjectOrchestrators([]),
+      supportsOrchestration: () => true,
+      isEnvironmentConnected: (envId) => envId === envOnline,
+    });
+
+    expect(result.targetProject).toBe(checkoutB);
+    expect(result.targetProject.environmentId).toBe(envOnline);
+    expect(result.existingOrchestrator).toBeNull();
+    expect(result.supportsOrchestration).toBe(true);
+  });
+
+  it("skips an archived checkout and selects the active connected checkout in a 2-env group", () => {
+    const archivedOrchId = ThreadId.make("orch-archived");
+    const checkoutA = makeMember({
+      environmentId: envOnline,
+      id: ProjectId.make("app-archived"),
+      archivedAt: "2026-08-01T00:00:00.000Z",
+      orchestratorThreadId: archivedOrchId,
+    });
+    const checkoutB = makeMember({ environmentId: envOnline, id: ProjectId.make("app-active") });
+    const group = {
+      environmentId: checkoutA.environmentId,
+      id: checkoutA.id,
+      memberProjects: [checkoutA, checkoutB],
+    };
+    const archivedOrch = makeOrchestratorShell({
+      environmentId: envOnline,
+      projectId: checkoutA.id,
+      id: archivedOrchId,
+    });
+
+    const result = resolveSidebarGroupOrchestratorTarget({
+      group,
+      contextualProjectRef: { environmentId: envOnline, projectId: checkoutA.id },
+      orchestratorIndex: indexProjectOrchestrators([archivedOrch]),
+      supportsOrchestration: () => true,
+      isEnvironmentConnected: (envId) => envId === envOnline,
+      existingOrchestratorOverride: archivedOrch,
+    });
+
+    expect(result.targetProject).toBe(checkoutB);
+    expect(result.existingOrchestrator).toBeNull();
+    expect(result.supportsOrchestration).toBe(true);
+  });
+
+  it("prefers a connected active orchestrator when both checkouts in a 2-env group have orchestrators", () => {
+    const offlineOrchId = ThreadId.make("orch-offline");
+    const onlineOrchId = ThreadId.make("orch-online");
+    const checkoutA = makeMember({
+      environmentId: envOffline,
+      id: ProjectId.make("app-a"),
+      orchestratorThreadId: offlineOrchId,
+    });
+    const checkoutB = makeMember({
+      environmentId: envOnline,
+      id: ProjectId.make("app-b"),
+      orchestratorThreadId: onlineOrchId,
+    });
+    const offlineOrch = makeOrchestratorShell({
+      environmentId: envOffline,
+      projectId: checkoutA.id,
+      id: offlineOrchId,
+    });
+    const onlineOrch = makeOrchestratorShell({
+      environmentId: envOnline,
+      projectId: checkoutB.id,
+      id: onlineOrchId,
+    });
+    const group = {
+      environmentId: checkoutA.environmentId,
+      id: checkoutA.id,
+      memberProjects: [checkoutA, checkoutB],
+    };
+
+    const result = resolveSidebarGroupOrchestratorTarget({
+      group,
+      contextualProjectRef: { environmentId: envOffline, projectId: checkoutA.id },
+      orchestratorIndex: indexProjectOrchestrators([offlineOrch, onlineOrch]),
+      supportsOrchestration: () => true,
+      isEnvironmentConnected: (envId) => envId === envOnline,
+    });
+
+    expect(result.targetProject).toBe(checkoutB);
+    expect(result.existingOrchestrator).toBe(onlineOrch);
+    expect(result.supportsOrchestration).toBe(true);
   });
 });

@@ -1,10 +1,15 @@
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  getProjectOrchestratorFromIndex,
   isManagedWorkerThread,
   isOrchestratorThread,
+  type ProjectOrchestratorIndex,
 } from "@t3tools/client-runtime/project-orchestrator";
-import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import {
+  resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -25,6 +30,7 @@ import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/sh
 import {
   type ContextMenuItem,
   type EnvironmentId,
+  type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
   type ThreadId,
@@ -58,6 +64,8 @@ import { isPreviewFocused } from "../lib/previewFocus";
 import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPickerVisibility";
 import { shortcutModifierStore } from "../shortcutModifierState";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
+import { resolveOrchestratorProjectTarget } from "./CommandPalette.logic";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 
 export function shouldNavigateAfterThreadPark(input: {
@@ -1688,4 +1696,57 @@ export function sortScopedProjectsForSidebar<
       left.environmentId.localeCompare(right.environmentId) ||
       left.id.localeCompare(right.id),
   );
+}
+
+export function resolveSidebarGroupOrchestratorTarget<
+  TGroup extends Pick<
+    SidebarProjectSnapshot,
+    "environmentId" | "id" | "isScratch" | "memberProjects"
+  >,
+>(input: {
+  readonly group: TGroup;
+  readonly contextualProjectRef: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  } | null;
+  readonly orchestratorIndex: ProjectOrchestratorIndex;
+  readonly supportsOrchestration: (environmentId: EnvironmentId) => boolean;
+  readonly isEnvironmentConnected: (environmentId: EnvironmentId) => boolean;
+  readonly existingOrchestratorOverride?: EnvironmentThreadShell | null | undefined;
+}): {
+  readonly targetProject: TGroup["memberProjects"][number] | TGroup;
+  readonly existingOrchestrator: EnvironmentThreadShell | null;
+  readonly supportsOrchestration: boolean;
+} {
+  const memberProjectRefs = input.group.memberProjects.map((member) => ({
+    environmentId: member.environmentId,
+    projectId: member.id,
+  }));
+  const resolvedTarget = resolveOrchestratorProjectTarget({
+    projects: input.group.memberProjects,
+    projectGroups: [{ memberProjectRefs }],
+    contextualProjectRef: input.contextualProjectRef,
+    supportsOrchestration: input.supportsOrchestration,
+    hasActiveOrchestrator: (member) =>
+      getProjectOrchestratorFromIndex(input.orchestratorIndex, member) !== null,
+    isEnvironmentConnected: input.isEnvironmentConnected,
+  });
+  const targetProject = resolvedTarget ?? input.group;
+  const existingOrchestrator =
+    resolvedTarget !== null
+      ? input.existingOrchestratorOverride &&
+        input.existingOrchestratorOverride.environmentId === resolvedTarget.environmentId &&
+        input.existingOrchestratorOverride.projectId === resolvedTarget.id
+        ? input.existingOrchestratorOverride
+        : getProjectOrchestratorFromIndex(input.orchestratorIndex, resolvedTarget)
+      : null;
+  const supportsOrchestration =
+    resolvedTarget !== null &&
+    !input.group.isScratch &&
+    input.supportsOrchestration(resolvedTarget.environmentId);
+  return {
+    targetProject,
+    existingOrchestrator,
+    supportsOrchestration,
+  };
 }

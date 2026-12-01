@@ -29,6 +29,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
@@ -2745,6 +2746,661 @@ describe("OrchestratorThreadReactor", () => {
             }).pipe(Effect.provide(reactorLayer)),
           );
         }).pipe(Effect.provide(baseLayer));
+      }),
+  );
+
+  it.effect(
+    "repopulates active worker tracking on orchestrator unarchive and falls back if listManagedWorkers fails",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const flushed = yield* Queue.unbounded<void>();
+        const reqWoken = yield* Queue.unbounded<void>();
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (...args) => {
+              end(...args);
+              if (span.name === "OrchestratorThreadReactor.flushBatch") {
+                Queue.offerUnsafe(flushed, undefined);
+              } else if (span.name === "OrchestratorThreadReactor.wakeForRuntimeRequest") {
+                Queue.offerUnsafe(reqWoken, undefined);
+              }
+            };
+            return span;
+          },
+        });
+
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerLedger = ProjectOrchestratorLedger.layer.pipe(Layer.provide(layerDatabase));
+        const layerHarness = ProviderReplayHarness.layerWithRegistry(
+          { name: "orchestrator-reactor-unarchive" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: layerDatabase, runEffectWorker: false },
+        );
+        const baseLayer = Layer.mergeAll(layerHarness, layerProjection, layerProjects, layerLedger);
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const realProjections = yield* ProjectionStore.ProjectionStoreV2;
+          const ledger = yield* ProjectOrchestratorLedger.ProjectOrchestratorLedger;
+          const eventSink = yield* EventSink.EventSinkV2;
+
+          const orchId = ThreadId.make("thread:orch:unarchive-repop");
+          const workerId = ThreadId.make("thread:worker:unarchive-repop");
+          yield* createThread({ id: orchId, title: "Unarchive Orch", role: "orchestrator" });
+          yield* createThread({
+            id: workerId,
+            title: "Unarchive Worker",
+            role: "worker",
+            managedByThreadId: orchId,
+          });
+
+          let failNextListManaged = false;
+          const instrumentedProjections = ProjectionStore.ProjectionStoreV2.of({
+            ...realProjections,
+            listManagedWorkers: (id, options) => {
+              if (failNextListManaged) {
+                failNextListManaged = false;
+                return Effect.fail(
+                  new ProjectionStore.ProjectionStoreReadError({
+                    threadId: id,
+                    cause: "transient read failure",
+                  }),
+                );
+              }
+              return realProjections.listManagedWorkers(id, options);
+            },
+          });
+
+          const reactorLayer = OrchestratorThreadReactor.layerWithConfig({
+            coalesceWindowMs: 0,
+            maxConsecutiveAutoTurns: 10,
+          }).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(Orchestrator.OrchestratorV2, orchestrator),
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, instrumentedProjections),
+                Layer.succeed(ProjectOrchestratorLedger.ProjectOrchestratorLedger, ledger),
+              ),
+            ),
+          );
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+              yield* reactor.start();
+
+              // Archive then unarchive orchestrator -> repopulates workerToOrchestrator.
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:unarch-test:arch-1"),
+                threadId: orchId,
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.unarchive",
+                commandId: CommandId.make("cmd:unarch-test:unarch-1"),
+                threadId: orchId,
+              });
+
+              const occurredAt = yield* DateTime.now;
+              yield* eventSink.write({
+                events: [
+                  makeRunEvent({
+                    threadId: workerId,
+                    runId: RunId.make("run:unarch:1"),
+                    ordinal: 1,
+                    status: "completed",
+                    occurredAt,
+                  }),
+                ],
+              });
+              yield* Queue.take(flushed);
+              assert.equal((yield* realProjections.getThreadProjection(orchId)).messages.length, 1);
+
+              yield* eventSink.write({
+                events: [
+                  {
+                    id: EventId.make("evt:unarch:req-1"),
+                    type: "runtime-request.updated",
+                    threadId: workerId,
+                    occurredAt,
+                    payload: {
+                      id: RuntimeRequestId.make("req:unarch:1"),
+                      nodeId: NodeId.make("node:unarch:1"),
+                      providerTurnId: null,
+                      nativeRequestRef: null,
+                      kind: "user_input",
+                      status: "pending",
+                      responseCapability: { type: "message" },
+                      createdAt: occurredAt,
+                      resolvedAt: null,
+                    },
+                  },
+                ],
+              });
+              yield* Queue.take(reqWoken);
+              assert.equal((yield* realProjections.getThreadProjection(orchId)).messages.length, 2);
+
+              // If listManagedWorkers fails on unarchive, topologySeeded resets so SQLite fallback wakes O.
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:unarch-test:arch-2"),
+                threadId: orchId,
+              });
+              failNextListManaged = true;
+              yield* orchestrator.dispatch({
+                type: "thread.unarchive",
+                commandId: CommandId.make("cmd:unarch-test:unarch-2"),
+                threadId: orchId,
+              });
+              yield* eventSink.write({
+                events: [
+                  makeRunEvent({
+                    threadId: workerId,
+                    runId: RunId.make("run:unarch:2"),
+                    ordinal: 2,
+                    status: "completed",
+                    occurredAt,
+                  }),
+                ],
+              });
+              yield* Queue.take(flushed);
+              assert.equal((yield* realProjections.getThreadProjection(orchId)).messages.length, 3);
+            }).pipe(Effect.provide(reactorLayer)),
+          );
+        }).pipe(Effect.provide(baseLayer), Effect.withTracer(tracer));
+      }),
+  );
+
+  it.effect(
+    "cleans ledger on archived delete/detach and avoids active tracking for archived workers on rollover",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { queue: flushed, tracer } = yield* makeSpanQueue(
+          "OrchestratorThreadReactor.flushBatch",
+        );
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerLedger = ProjectOrchestratorLedger.layer.pipe(Layer.provide(layerDatabase));
+        const layerHarness = ProviderReplayHarness.layerWithRegistry(
+          { name: "orchestrator-reactor-archived-cleanup" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: layerDatabase, runEffectWorker: false },
+        );
+        const baseLayer = Layer.mergeAll(layerHarness, layerProjection, layerProjects, layerLedger);
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const realProjections = yield* ProjectionStore.ProjectionStoreV2;
+          const ledger = yield* ProjectOrchestratorLedger.ProjectOrchestratorLedger;
+
+          const orch1 = ThreadId.make("thread:orch:arch-clean-1");
+          const orch2 = ThreadId.make("thread:orch:arch-clean-2");
+          const workerDel = ThreadId.make("thread:worker:arch-del");
+          const workerOrchDel = ThreadId.make("thread:worker:arch-orch-del");
+          const workerDetach = ThreadId.make("thread:worker:arch-detach");
+          const workerRollover = ThreadId.make("thread:worker:arch-rollover");
+
+          yield* createThread({ id: orch1, title: "Orch 1", role: "orchestrator" });
+          yield* createThread({ id: orch2, title: "Orch 2", role: "orchestrator" });
+          for (const [id, manager] of [
+            [workerDel, orch1],
+            [workerOrchDel, orch1],
+            [workerDetach, orch2],
+            [workerRollover, orch1],
+          ] as const) {
+            yield* createThread({
+              id,
+              title: `Worker ${id}`,
+              role: "worker",
+              managedByThreadId: manager,
+            });
+          }
+
+          let findThreadCalls = 0;
+          const instrumentedProjections = ProjectionStore.ProjectionStoreV2.of({
+            ...realProjections,
+            findThread: (id) => {
+              findThreadCalls += 1;
+              return realProjections.findThread(id);
+            },
+          });
+
+          const reactorLayer = OrchestratorThreadReactor.layerWithConfig({
+            coalesceWindowMs: 0,
+            maxConsecutiveAutoTurns: 1,
+          }).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(Orchestrator.OrchestratorV2, orchestrator),
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, instrumentedProjections),
+                Layer.succeed(ProjectOrchestratorLedger.ProjectOrchestratorLedger, ledger),
+              ),
+            ),
+          );
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+              yield* reactor.start();
+              const now = yield* DateTime.now;
+
+              // Seed ledger rows for all 4 workers.
+              for (const [orchId, wid] of [
+                [orch1, workerDel],
+                [orch1, workerOrchDel],
+                [orch1, workerRollover],
+              ] as const) {
+                yield* ledger.recordAutoWake({
+                  orchestratorThreadId: orchId,
+                  workerThreadId: wid,
+                  runId: RunId.make(`run:seed:${wid}`),
+                  sequence: 1,
+                  now,
+                  maxConsecutiveAutoTurns: 1,
+                });
+              }
+
+              // (a1) Archive then delete worker clears its ledger row even when topologySeeded is true.
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:ac:arch-wdel"),
+                threadId: workerDel,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:arch-wdel"),
+                type: "thread.archived",
+                threadId: workerDel,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerDel),
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.delete",
+                commandId: CommandId.make("cmd:ac:del-wdel"),
+                threadId: workerDel,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:del-wdel"),
+                type: "thread.deleted",
+                threadId: workerDel,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerDel),
+              });
+              assert.isNull(yield* ledger.getEntry(orch1, workerDel));
+
+              // (c) Rollover with archived worker clears old (orch1, workerRollover) ledger row
+              // and does NOT insert workerRollover into active tracking.
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:ac:arch-wroll"),
+                threadId: workerRollover,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:arch-wroll"),
+                type: "thread.archived",
+                threadId: workerRollover,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerRollover),
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make("cmd:ac:rollover-wroll"),
+                threadId: workerRollover,
+                managedByThreadId: orch2,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:rollover-wroll"),
+                type: "thread.metadata-updated",
+                threadId: workerRollover,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerRollover),
+              });
+              assert.isNull(yield* ledger.getEntry(orch1, workerRollover));
+
+              findThreadCalls = 0;
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerRollover,
+                  runId: RunId.make("run:ac:wroll-ignored"),
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt: now,
+                }),
+              );
+              assert.equal(findThreadCalls, 0);
+
+              // (a2) Archive then delete orchestrator clears all its remaining ledger rows.
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:ac:arch-orch1"),
+                threadId: orch1,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:arch-orch1"),
+                type: "thread.archived",
+                threadId: orch1,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(orch1),
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.delete",
+                commandId: CommandId.make("cmd:ac:del-orch1"),
+                threadId: orch1,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:del-orch1"),
+                type: "thread.deleted",
+                threadId: orch1,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(orch1),
+              });
+              assert.isNull(yield* ledger.getEntry(orch1, workerOrchDel));
+
+              // (b) Trip breaker -> archive -> detach -> unarchive & re-attach clears breaker.
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerDetach,
+                  runId: RunId.make("run:ac:det-1"),
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt: now,
+                }),
+              );
+              yield* Queue.take(flushed);
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerDetach,
+                  runId: RunId.make("run:ac:det-2"),
+                  ordinal: 2,
+                  status: "completed",
+                  occurredAt: now,
+                }),
+              );
+              yield* Queue.take(flushed);
+              assert.isNotNull((yield* ledger.getEntry(orch2, workerDetach))?.breakerTrippedAt);
+
+              yield* orchestrator.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:ac:arch-wdet"),
+                threadId: workerDetach,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:arch-wdet"),
+                type: "thread.archived",
+                threadId: workerDetach,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerDetach),
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make("cmd:ac:detach-wdet"),
+                threadId: workerDetach,
+                managedByThreadId: null,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:detach-wdet"),
+                type: "thread.metadata-updated",
+                threadId: workerDetach,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerDetach),
+              });
+              assert.isNull(yield* ledger.getEntry(orch2, workerDetach));
+
+              yield* orchestrator.dispatch({
+                type: "thread.unarchive",
+                commandId: CommandId.make("cmd:ac:unarch-wdet"),
+                threadId: workerDetach,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:unarch-wdet"),
+                type: "thread.unarchived",
+                threadId: workerDetach,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerDetach),
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make("cmd:ac:reattach-wdet"),
+                threadId: workerDetach,
+                managedByThreadId: orch2,
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:ac:reattach-wdet"),
+                type: "thread.metadata-updated",
+                threadId: workerDetach,
+                occurredAt: now,
+                payload: yield* realProjections.getThread(workerDetach),
+              });
+
+              const messagesBefore = (yield* realProjections.getThreadProjection(orch2)).messages
+                .length;
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerDetach,
+                  runId: RunId.make("run:ac:det-3"),
+                  ordinal: 3,
+                  status: "completed",
+                  occurredAt: now,
+                }),
+              );
+              yield* Queue.take(flushed);
+              assert.equal(
+                (yield* realProjections.getThreadProjection(orch2)).messages.length,
+                messagesBefore + 1,
+              );
+              assert.isNull((yield* ledger.getEntry(orch2, workerDetach))?.breakerTrippedAt);
+            }).pipe(Effect.provide(reactorLayer)),
+          );
+        }).pipe(Effect.provide(baseLayer), Effect.withTracer(tracer));
+      }),
+  );
+
+  it.effect(
+    "prunes stale topology on stream reconnect after worker detach and orchestrator archive during disconnect",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const { queue: reconciled, tracer } = yield* makeSpanQueue(
+          "OrchestratorThreadReactor.reconcileStartup",
+        );
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerLedger = ProjectOrchestratorLedger.layer.pipe(Layer.provide(layerDatabase));
+        const layerHarness = ProviderReplayHarness.layerWithRegistry(
+          { name: "orchestrator-reactor-reconnect-prune" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: layerDatabase, runEffectWorker: false },
+        );
+        const baseLayer = Layer.mergeAll(layerHarness, layerProjection, layerProjects, layerLedger);
+
+        yield* Effect.gen(function* () {
+          const realEngine = yield* Orchestrator.OrchestratorV2;
+          const realProjections = yield* ProjectionStore.ProjectionStoreV2;
+          const ledger = yield* ProjectOrchestratorLedger.ProjectOrchestratorLedger;
+          const eventSink = yield* EventSink.EventSinkV2;
+
+          const orchA = ThreadId.make("thread:orch:reconn-a");
+          const orchB = ThreadId.make("thread:orch:reconn-b");
+          const workerA = ThreadId.make("thread:worker:reconn-a");
+          const workerB = ThreadId.make("thread:worker:reconn-b");
+
+          yield* createThread({ id: orchA, title: "Reconnect Orch A", role: "orchestrator" });
+          yield* createThread({ id: orchB, title: "Reconnect Orch B", role: "orchestrator" });
+          yield* createThread({
+            id: workerA,
+            title: "Reconnect Worker A",
+            role: "worker",
+            managedByThreadId: orchA,
+          });
+          yield* createThread({
+            id: workerB,
+            title: "Reconnect Worker B",
+            role: "worker",
+            managedByThreadId: orchB,
+          });
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make("evt:reconn:pr-seed"),
+                type: "thread.pull-request-synced",
+                threadId: workerA,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  ...(yield* realProjections.getThread(workerA)),
+                  pullRequests: [makePullRequestLink(55, "open", "failing")],
+                },
+              },
+            ],
+          });
+
+          const disconnectFirstStream = yield* Deferred.make<void>();
+          let streamOpens = 0;
+          const reconnectingEngine = Orchestrator.OrchestratorV2.of({
+            ...realEngine,
+            openLiveStoredEvents: () => {
+              streamOpens += 1;
+              if (streamOpens === 1) {
+                return Effect.succeed(
+                  Stream.fromEffect(
+                    Deferred.await(disconnectFirstStream).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new Orchestrator.OrchestratorDomainEventStreamError({
+                            cause: "simulated disconnect",
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
+              return realEngine.openLiveStoredEvents();
+            },
+          });
+
+          const counts = { findThread: 0, listOrchestratorsForWorker: 0 };
+          const instrumentedProjections = ProjectionStore.ProjectionStoreV2.of({
+            ...realProjections,
+            findThread: (id) => {
+              counts.findThread += 1;
+              return realProjections.findThread(id);
+            },
+          });
+          const instrumentedLedger = ProjectOrchestratorLedger.ProjectOrchestratorLedger.of({
+            ...ledger,
+            listOrchestratorsForWorker: (wid) => {
+              counts.listOrchestratorsForWorker += 1;
+              return ledger.listOrchestratorsForWorker(wid);
+            },
+          });
+
+          const reactorLayer = OrchestratorThreadReactor.layerWithConfig({
+            coalesceWindowMs: 0,
+          }).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(Orchestrator.OrchestratorV2, reconnectingEngine),
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, instrumentedProjections),
+                Layer.succeed(
+                  ProjectOrchestratorLedger.ProjectOrchestratorLedger,
+                  instrumentedLedger,
+                ),
+              ),
+            ),
+          );
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+              yield* reactor.start();
+              // Initial startup reconciliation ran exclusively before forkParked.
+              yield* Queue.take(reconciled);
+
+              // While disconnected, detach workerA and archive orchA directly via realEngine.
+              yield* realEngine.dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make("cmd:reconn:detach-wa"),
+                threadId: workerA,
+                managedByThreadId: null,
+              });
+              yield* realEngine.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("cmd:reconn:archive-oa"),
+                threadId: orchA,
+              });
+
+              // Fail stream 1 and advance retry clock so stream 2 opens and reconciles.
+              yield* Deferred.succeed(disconnectFirstStream, undefined);
+              yield* TestClock.adjust(Duration.millis(500));
+              yield* Queue.take(reconciled);
+              assert.equal(streamOpens, 2);
+
+              counts.findThread = 0;
+              counts.listOrchestratorsForWorker = 0;
+
+              const now = yield* DateTime.now;
+              // Stale workerA and archived orchA events must hit zero SQL reads after pruning.
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerA,
+                  runId: RunId.make("run:reconn:wa-stale"),
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt: now,
+                }),
+              );
+              yield* reactor.handle({
+                id: EventId.make("evt:reconn:wa-pr"),
+                type: "thread.pull-request-link-updated",
+                threadId: workerA,
+                occurredAt: now,
+                payload: makePullRequestLink(55, "open", "failing"),
+              });
+              yield* reactor.handle({
+                id: EventId.make("evt:reconn:oa-msg"),
+                type: "message.updated",
+                threadId: orchA,
+                occurredAt: now,
+                payload: {
+                  id: MessageId.make("msg:reconn:oa"),
+                  threadId: orchA,
+                  runId: RunId.make("run:reconn:oa"),
+                  nodeId: null,
+                  role: "user",
+                  text: "archived user msg",
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "user",
+                  creationSource: "web",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              });
+              assert.equal(counts.findThread, 0);
+              assert.equal(counts.listOrchestratorsForWorker, 0);
+
+              // Active workerB under orchB remains tracked and wakes orchB.
+              yield* reactor.handle(
+                makeRunEvent({
+                  threadId: workerB,
+                  runId: RunId.make("run:reconn:wb-live"),
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt: now,
+                }),
+              );
+              yield* TestClock.adjust(Duration.millis(50));
+              assert.equal((yield* realProjections.getThreadProjection(orchB)).messages.length, 1);
+            }).pipe(Effect.provide(reactorLayer)),
+          );
+        }).pipe(Effect.provide(baseLayer), Effect.withTracer(tracer));
       }),
   );
 });

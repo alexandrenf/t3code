@@ -750,10 +750,47 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           }
           if (event.payload.role === "orchestrator") {
             activeOrchestratorIds.add(event.threadId);
+            if (event.type === "thread.unarchived") {
+              const workers = yield* projections.listManagedWorkers(event.threadId).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    "listing managed workers during orchestrator unarchive failed",
+                    {
+                      orchestratorThreadId: event.threadId,
+                      cause,
+                    },
+                  ).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        topologySeeded = false;
+                      }),
+                    ),
+                    Effect.as([] as ReadonlyArray<OrchestrationV2AppThread>),
+                  ),
+                ),
+              );
+              for (const worker of workers) {
+                if (
+                  worker.deletedAt !== null ||
+                  worker.archivedAt !== null ||
+                  worker.role === "orchestrator" ||
+                  worker.managedByThreadId !== event.threadId
+                ) {
+                  continue;
+                }
+                workerToOrchestrator.set(worker.id, event.threadId);
+                if (isActiveManagedWorker(worker)) {
+                  seedNotablePrStates(worker);
+                }
+              }
+            }
             return;
           }
           if (event.payload.managedByThreadId != null) {
             workerToOrchestrator.set(event.threadId, event.payload.managedByThreadId);
+            if (isActiveManagedWorker(event.payload)) {
+              seedNotablePrStates(event.payload);
+            }
           }
           return;
         }
@@ -792,7 +829,11 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
             );
             pruneNotablePrStates(event.threadId);
           }
-          workerToOrchestrator.set(event.threadId, nextOrchestratorId);
+          if (event.payload.deletedAt === null && event.payload.archivedAt === null) {
+            workerToOrchestrator.set(event.threadId, nextOrchestratorId);
+          } else {
+            workerToOrchestrator.delete(event.threadId);
+          }
           return;
         }
         case "thread.archived": {
@@ -1048,13 +1089,16 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           return EMPTY_LOCK;
         }
         if (event.payload.managedByThreadId == null) {
-          if (topologySeeded) {
-            const inMemory = inMemoryOrchestratorsForWorker(event.threadId);
-            if (inMemory.length === 0 && !hasNotablePrStates(event.threadId)) {
-              return EMPTY_LOCK;
-            }
-          } else if (event.payload.managedByThreadId === undefined) {
-            if (!workerToOrchestrator.has(event.threadId) && !hasNotablePrStates(event.threadId)) {
+          if (event.payload.managedByThreadId === undefined) {
+            if (topologySeeded) {
+              const inMemory = inMemoryOrchestratorsForWorker(event.threadId);
+              if (inMemory.length === 0 && !hasNotablePrStates(event.threadId)) {
+                return EMPTY_LOCK;
+              }
+            } else if (
+              !workerToOrchestrator.has(event.threadId) &&
+              !hasNotablePrStates(event.threadId)
+            ) {
               return EMPTY_LOCK;
             }
           }
@@ -1065,7 +1109,11 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           return { keys: affected.length > 0 ? affected : [event.threadId] };
         }
         const nextOrchestratorId = event.payload.managedByThreadId;
-        if (topologySeeded) {
+        if (
+          topologySeeded &&
+          event.payload.archivedAt === null &&
+          event.payload.deletedAt === null
+        ) {
           const inMemory = inMemoryOrchestratorsForWorker(event.threadId);
           const staleInMemory = inMemory.filter((id) => id !== nextOrchestratorId);
           if (staleInMemory.length === 0) {
@@ -1078,6 +1126,11 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         const affected = yield* findOrchestratorsForWorker(event.threadId);
         const stale = affected.filter((id) => id !== nextOrchestratorId);
         if (stale.length === 0) {
+          if (event.payload.archivedAt !== null || event.payload.deletedAt !== null) {
+            return workerToOrchestrator.has(event.threadId)
+              ? { keys: [nextOrchestratorId] }
+              : EMPTY_LOCK;
+          }
           return workerToOrchestrator.get(event.threadId) === nextOrchestratorId
             ? EMPTY_LOCK
             : { keys: [nextOrchestratorId] };
@@ -1087,10 +1140,10 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       case "thread.archived":
       case "thread.deleted": {
         if (topologySeeded) {
-          const isOrch = activeOrchestratorIds.has(event.threadId);
+          const isOrch =
+            activeOrchestratorIds.has(event.threadId) || event.payload.role === "orchestrator";
           const trackedOrch = workerToOrchestrator.get(event.threadId);
-          const payloadOrch =
-            event.type === "thread.archived" ? (event.payload.managedByThreadId ?? null) : null;
+          const payloadOrch = event.payload.managedByThreadId ?? null;
           if (
             !isOrch &&
             trackedOrch === undefined &&
@@ -1109,13 +1162,10 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           }
           return { keys };
         }
-        const thread =
-          event.type === "thread.archived"
-            ? event.payload
-            : yield* projections.findThread(event.threadId);
+        const thread = event.payload;
         const affected = yield* findOrchestratorsForWorker(event.threadId);
         const keys: Array<ThreadId> = [event.threadId, ...affected];
-        if (thread?.managedByThreadId != null) {
+        if (thread.managedByThreadId != null) {
           keys.push(thread.managedByThreadId);
         }
         return { keys };
@@ -1244,8 +1294,11 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         }).pipe(Effect.as([] as ReadonlyArray<ThreadId>)),
       ),
     );
-    for (const id of orchestratorIds) {
-      activeOrchestratorIds.add(id);
+    if (orchestratorsLoaded) {
+      activeOrchestratorIds.clear();
+      for (const id of orchestratorIds) {
+        activeOrchestratorIds.add(id);
+      }
     }
 
     let workersLoaded = false;
@@ -1262,6 +1315,9 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
       ),
     );
 
+    if (workersLoaded) {
+      workerToOrchestrator.clear();
+    }
     const workersByOrchestrator = new Map<
       ThreadId,
       Array<OrchestrationV2AppThread & { readonly managedByThreadId: ThreadId }>
@@ -1271,7 +1327,8 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         worker.deletedAt !== null ||
         worker.archivedAt !== null ||
         worker.role === "orchestrator" ||
-        worker.managedByThreadId == null
+        worker.managedByThreadId == null ||
+        (orchestratorsLoaded && !activeOrchestratorIds.has(worker.managedByThreadId))
       ) {
         continue;
       }
@@ -1285,10 +1342,15 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         group.push(worker);
       }
     }
-
-    if (orchestratorsLoaded && workersLoaded) {
-      topologySeeded = true;
+    if (workersLoaded) {
+      for (const workerId of Array.from(notablePrStates.keys())) {
+        if (!workerToOrchestrator.has(workerId)) {
+          notablePrStates.delete(workerId);
+        }
+      }
     }
+
+    topologySeeded = orchestratorsLoaded && workersLoaded;
 
     for (const [orchestratorThreadId, group] of workersByOrchestrator.entries()) {
       yield* orchestratorLock
@@ -1464,6 +1526,9 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
           ),
         ),
       );
+
+    yield* reconcileStartup();
+
     let reconnectAttempt = 0;
 
     yield* forkParked(
@@ -1474,7 +1539,7 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         reconnectAttempt += 1;
         return Effect.gen(function* () {
           const liveEvents = initial ?? (yield* engine.openLiveStoredEvents());
-          if (isReconnect) {
+          if (isReconnect || initial === undefined) {
             yield* reconcileStartup();
           }
           yield* Stream.runForEach(liveEvents, processStoredEvent);
@@ -1493,8 +1558,6 @@ const make = Effect.fn("OrchestratorThreadReactor.make")(function* (
         ),
       ),
     );
-
-    yield* reconcileStartup();
   });
 
   return OrchestratorThreadReactor.of({ start, handle });

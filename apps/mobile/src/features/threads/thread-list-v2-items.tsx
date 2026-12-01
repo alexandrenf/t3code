@@ -1270,6 +1270,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           role: thread.role,
           managedByThreadId: thread.managedByThreadId,
           orchestratorMuted: thread.orchestratorMuted,
+          archivedAt: thread.archivedAt,
+          deletedAt: thread.deletedAt,
+          delegatedFrom: thread.delegatedFrom,
+          workflowRun: thread.workflowRun,
+          lineage: thread.lineage,
         },
         projectOrchestrationSupported: props.projectOrchestrationSupported === true,
         isScratchProject: props.project?.isScratch === true,
@@ -1287,6 +1292,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     thread.role,
     thread.managedByThreadId,
     thread.orchestratorMuted,
+    thread.archivedAt,
+    thread.deletedAt,
+    thread.delegatedFrom,
+    thread.workflowRun,
+    thread.lineage,
   ]);
   const menuActions = useMemo<MenuAction[]>(() => {
     const nested = Platform.OS === "ios";

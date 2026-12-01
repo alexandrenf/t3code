@@ -22,20 +22,16 @@ export interface WorkerOrchestratorTarget {
   readonly title?: string;
 }
 
-export function useMountAbortControllerRef() {
-  const abortControllerRef = useRef<AbortController | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts in-flight RPCs on unmount
+export function useMountedRef() {
+  const mountedRef = useRef(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks mount lifetime so post-await UI updates skip unmounted components
   useEffect(() => {
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
+    mountedRef.current = true;
     return () => {
-      controller.abort();
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
+      mountedRef.current = false;
     };
   }, []);
-  return abortControllerRef;
+  return mountedRef;
 }
 
 export function useWorkerOrchestratorActions(canOperate: boolean) {
@@ -46,7 +42,7 @@ export function useWorkerOrchestratorActions(canOperate: boolean) {
   const [busyActions, setBusyActions] = useState<
     Readonly<Record<string, WorkerOrchestratorAction>>
   >({});
-  const abortControllerRef = useMountAbortControllerRef();
+  const mountedRef = useMountedRef();
 
   const clearBusyWorker = (threadId: ThreadId) => {
     setBusyActions((current) => {
@@ -58,28 +54,19 @@ export function useWorkerOrchestratorActions(canOperate: boolean) {
   };
 
   const toggleMute = (target: WorkerOrchestratorTarget) => {
-    const controller = abortControllerRef.current;
-    if (
-      !canOperate ||
-      !controller ||
-      controller.signal.aborted ||
-      busyActions[target.threadId] !== undefined
-    ) {
+    if (!canOperate || !mountedRef.current || busyActions[target.threadId] !== undefined) {
       return;
     }
-    const { signal } = controller;
     const nextMuted = !target.muted;
     void Haptics.selectionAsync();
     setBusyActions((current) => ({ ...current, [target.threadId]: "mute" }));
-    void updateMetadata(
-      {
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId, orchestratorMuted: nextMuted },
-      },
-      { signal },
-    ).then((result) => {
-      if (signal.aborted) return;
-      clearBusyWorker(target.threadId);
+    void updateMetadata({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, orchestratorMuted: nextMuted },
+    }).then((result) => {
+      if (mountedRef.current) {
+        clearBusyWorker(target.threadId);
+      }
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
@@ -95,13 +82,7 @@ export function useWorkerOrchestratorActions(canOperate: boolean) {
   };
 
   const detach = (target: WorkerOrchestratorTarget) => {
-    const controller = abortControllerRef.current;
-    if (
-      !canOperate ||
-      !controller ||
-      controller.signal.aborted ||
-      busyActions[target.threadId] !== undefined
-    ) {
+    if (!canOperate || !mountedRef.current || busyActions[target.threadId] !== undefined) {
       return;
     }
     Dialog.confirm({
@@ -118,20 +99,17 @@ export function useWorkerOrchestratorActions(canOperate: boolean) {
       confirmText: gt("Detach"),
       destructive: true,
       onConfirm: () => {
-        const activeController = abortControllerRef.current;
-        if (!activeController || activeController.signal.aborted) return;
-        const { signal } = activeController;
         void Haptics.selectionAsync();
-        setBusyActions((current) => ({ ...current, [target.threadId]: "detach" }));
-        void updateMetadata(
-          {
-            environmentId: target.environmentId,
-            input: { threadId: target.threadId, managedByThreadId: null },
-          },
-          { signal },
-        ).then((result) => {
-          if (signal.aborted) return;
-          clearBusyWorker(target.threadId);
+        if (mountedRef.current) {
+          setBusyActions((current) => ({ ...current, [target.threadId]: "detach" }));
+        }
+        void updateMetadata({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId, managedByThreadId: null },
+        }).then((result) => {
+          if (mountedRef.current) {
+            clearBusyWorker(target.threadId);
+          }
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             const error = squashAtomCommandFailure(result);
             Dialog.alert(
