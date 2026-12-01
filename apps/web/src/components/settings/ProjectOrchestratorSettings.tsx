@@ -22,7 +22,7 @@ import { checkProjectAccess, reportProjectFailure } from "../../hooks/useProject
 import { randomUUID } from "../../lib/utils";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useServerConfigs } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironment } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
@@ -103,13 +103,11 @@ function CheckoutOrchestratorSettings({
   const gt = useGT();
   const messages = useMessages();
   const environmentId = member.environmentId;
-  const { environments } = useEnvironments();
-  const serverConfigs = useServerConfigs();
-  const environment = environments.find((entry) => entry.environmentId === environmentId);
+  const environment = useEnvironment(environmentId);
   const isConnected = environment?.connection.phase === "connected";
   const hasOperateScope = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const supportsOrchestration =
-    serverConfigs.get(environmentId)?.environment.capabilities.projectOrchestration === true;
+    environment?.serverConfig?.environment.capabilities.projectOrchestration === true;
 
   const detailsQuery = useEnvironmentQuery(
     isConnected

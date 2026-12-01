@@ -32,6 +32,7 @@ import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
+import { useWorkerOrchestratorActions } from "~/hooks/useWorkerOrchestratorActions";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
@@ -269,46 +270,17 @@ export const ChatHeader = memo(function ChatHeader({
     isServerThread &&
     isManagedWorkerThread({ managedByThreadId: activeThreadManagedByThreadId ?? null });
   const isOrchestratorMuted = activeThreadOrchestratorMuted === true;
-  const [updatingOrchestratorState, setUpdatingOrchestratorState] = useState(false);
-
-  const toggleWorkerMuted = async () => {
-    if (!canOperateThread || updatingOrchestratorState) return;
-    setUpdatingOrchestratorState(true);
-    const nextMuted = !isOrchestratorMuted;
-    const result = await updateThreadMetadata({
-      environmentId: activeThreadEnvironmentId,
-      input: { threadId: activeThreadId, orchestratorMuted: nextMuted },
-    });
-    setUpdatingOrchestratorState(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: nextMuted
-          ? gt("Failed to mute orchestrator updates")
-          : gt("Failed to unmute orchestrator updates"),
-        description: error instanceof Error ? error.message : gt("An error occurred."),
-      });
-    }
-  };
-
-  const detachWorker = async () => {
-    if (!canOperateThread || updatingOrchestratorState) return;
-    setUpdatingOrchestratorState(true);
-    const result = await updateThreadMetadata({
-      environmentId: activeThreadEnvironmentId,
-      input: { threadId: activeThreadId, managedByThreadId: null },
-    });
-    setUpdatingOrchestratorState(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt("Failed to detach from Orchestrator"),
-        description: error instanceof Error ? error.message : gt("An error occurred."),
-      });
-    }
-  };
+  const {
+    updating: updatingOrchestratorState,
+    toggleMuted: toggleWorkerMuted,
+    detach: detachWorker,
+  } = useWorkerOrchestratorActions({
+    environmentId: activeThreadEnvironmentId,
+    threadId: activeThreadId,
+    isWorker: isManagedWorker,
+    isMuted: isOrchestratorMuted,
+    canOperate: canOperateThread,
+  });
 
   return (
     <div

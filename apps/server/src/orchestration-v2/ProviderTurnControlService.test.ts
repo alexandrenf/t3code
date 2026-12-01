@@ -129,7 +129,7 @@ function makeProjection(input: {
 
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
-  getThreadShell: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"] = () =>
+  findThread: ProjectionStore.ProjectionStoreV2["Service"]["findThread"] = () =>
     Effect.succeed(null),
 ) {
   return Layer.succeed(
@@ -147,15 +147,18 @@ function layerProjectionStore(
       listActiveThreads: () => Effect.die("unused listActiveThreads"),
       listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
       readShellSnapshot: () => Effect.die("unused readShellSnapshot"),
-      getThreadShell,
+      getThreadShell: () => Effect.die("steer must not call getThreadShell"),
       getForkSourceRunIds: () => Effect.die("unused getForkSourceRunIds"),
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
       getThreadLinkMetadata: () => Effect.die("unused getThreadLinkMetadata"),
       findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
       getThread: () => Effect.die("unused getThread"),
-      findThread: () => Effect.die("unused findThread"),
+      findThread,
       getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
       listManagedWorkers: () => Effect.die("unused listManagedWorkers"),
+      listActiveOrchestratorThreadIds: () => Effect.die("unused listActiveOrchestratorThreadIds"),
+      listProjectOrchestratorThreads: () => Effect.die("unused listProjectOrchestratorThreads"),
+      getLatestTerminalRun: () => Effect.die("unused getLatestTerminalRun"),
       getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
       getThreadWorktreePaths: () => Effect.die("unused getThreadWorktreePaths"),
       getThreadProjection: () => Effect.die("control effects must not load transcript"),

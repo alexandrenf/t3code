@@ -294,6 +294,7 @@ it.effect(
       Layer.provide(
         Layer.mock(ProjectService.ProjectService)({
           getById: (id) => Effect.succeed(id === projectId ? Option.some(project) : Option.none()),
+          listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
           update: (input) => {
             projectUpdates.push(input as unknown as Record<string, unknown>);
             return Effect.succeed({
@@ -413,6 +414,25 @@ it.effect(
         instructions: project.instructions,
         pinnedContext: project.pinnedContext,
       });
+
+      const listedProjects = yield* callTool(
+        server,
+        "t3_project_list",
+        {},
+        makeScope(orchestratorThreadId),
+      );
+      expect(listedProjects.isError).not.toBe(true);
+      const listedProject = (
+        listedProjects.structuredContent as {
+          readonly projects: ReadonlyArray<Record<string, unknown>>;
+        }
+      ).projects[0];
+      expect(listedProject).toMatchObject({
+        id: projectId,
+        orchestratorThreadId,
+      });
+      expect(listedProject).not.toHaveProperty("instructions");
+      expect(listedProject).not.toHaveProperty("pinnedContext");
 
       const rejectedHijack = yield* Effect.flip(
         callTool(
@@ -582,6 +602,7 @@ it.effect(
       [otherProjectThreadId, makeShell(otherProjectThreadId, { projectId: otherProjectId })],
     ]);
 
+    const shellSnapshotRequests: Array<ReadonlyArray<ThreadId>> = [];
     const layer = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(NodeCrypto.layer),
@@ -620,18 +641,26 @@ it.effect(
                   settledOverride: shell.settledOverride,
                   settledAt: shell.settledAt,
                   snoozedUntil: shell.snoozedUntil,
+                  ...(shell.managedByThreadId === undefined
+                    ? {}
+                    : { managedByThreadId: shell.managedByThreadId }),
+                  ...(shell.orchestratorMuted === undefined
+                    ? {}
+                    : { orchestratorMuted: shell.orchestratorMuted }),
                   updatedAt: shell.updatedAt,
                 })),
             ),
-          getShellSnapshot: (options) =>
-            Effect.succeed({
+          getShellSnapshot: (options) => {
+            shellSnapshotRequests.push(options?.threadIds ?? []);
+            return Effect.succeed({
               threads: (options?.threadIds ?? []).flatMap((id) => {
                 const found = shells.get(id);
                 return found ? [found] : [];
               }),
               archivedThreads: [],
               updatedAt: DateTime.makeUnsafe("2026-06-21T00:00:00.000Z"),
-            } as never),
+            } as never);
+          },
           dispatch: (command) => {
             dispatched.push(command);
             if (command.type === "thread.metadata.update") {
@@ -685,6 +714,7 @@ it.effect(
         makeScope(orchestratorThreadId),
       );
       expect(listedDefault.isError).not.toBe(true);
+      expect(shellSnapshotRequests.at(-1)).toEqual([workerThreadId, mutedWorkerThreadId]);
       expect(listedDefault.structuredContent).toMatchObject({
         total: 2,
         threads: [
@@ -710,6 +740,7 @@ it.effect(
         makeScope(orchestratorThreadId),
       );
       expect(listedWithoutMuted.isError).not.toBe(true);
+      expect(shellSnapshotRequests.at(-1)).toEqual([workerThreadId]);
       expect(listedWithoutMuted.structuredContent).toMatchObject({
         total: 1,
         threads: [

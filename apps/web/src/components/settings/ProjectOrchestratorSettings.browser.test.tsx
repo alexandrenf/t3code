@@ -16,7 +16,7 @@ import { render } from "../../../test/render";
 import { checkProjectAccess, reportProjectFailure } from "../../hooks/useProjectGroupUpdate";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useServerConfigs } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery, type EnvironmentQueryView } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -71,22 +71,30 @@ function makeConfig(projectOrchestration: boolean): EnvironmentServerConfig {
   } as unknown as EnvironmentServerConfig;
 }
 
-function makeEnvironments(
+function mockEnvironments(
   entries: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly phase: "connected" | "offline";
+    readonly projectOrchestration?: boolean;
   }>,
 ) {
-  return {
-    isReady: true,
-    networkStatus: "online" as const,
-    environments: entries.map(({ environmentId, phase }) => ({
+  const byId = new Map(
+    entries.map(({ environmentId, phase, projectOrchestration = true }) => [
       environmentId,
-      label: environmentId,
-      connection: { phase },
-    })),
-    presentationById: new Map(),
-  } as unknown as ReturnType<typeof useEnvironments>;
+      {
+        environmentId,
+        label: environmentId,
+        connection: { phase },
+        serverConfig: makeConfig(projectOrchestration),
+      },
+    ]),
+  );
+  vi.mocked(useEnvironment).mockImplementation(
+    (environmentId) =>
+      (environmentId ? (byId.get(environmentId) ?? null) : null) as ReturnType<
+        typeof useEnvironment
+      >,
+  );
 }
 
 function makeQuery(
@@ -113,13 +121,12 @@ describe("ProjectOrchestratorSettings", () => {
     vi.mocked(checkProjectAccess).mockReturnValue(null);
     vi.mocked(reportProjectFailure).mockReset();
     vi.mocked(useEnvironmentScope).mockReturnValue(true);
-    vi.mocked(useEnvironments).mockReturnValue(
-      makeEnvironments([
-        { environmentId: capableEnv, phase: "connected" },
-        { environmentId: secondCapableEnv, phase: "connected" },
-        { environmentId: legacyEnv, phase: "connected" },
-      ]),
-    );
+    vi.mocked(useEnvironments).mockClear();
+    mockEnvironments([
+      { environmentId: capableEnv, phase: "connected", projectOrchestration: true },
+      { environmentId: secondCapableEnv, phase: "connected", projectOrchestration: true },
+      { environmentId: legacyEnv, phase: "connected", projectOrchestration: false },
+    ]);
   }
 
   it("hides fake empty inputs on query failure and loading, and shows an error alert with Retry", async () => {
@@ -142,6 +149,8 @@ describe("ProjectOrchestratorSettings", () => {
     await using screen = await render(<ProjectOrchestratorSettings members={[member]} />);
 
     const alert = screen.getByRole("alert");
+    expect(useEnvironment).toHaveBeenCalledWith(capableEnv);
+    expect(useEnvironments).not.toHaveBeenCalled();
     await expect.element(alert).toBeInTheDocument();
     await expect.element(alert.getByText("Connection dropped")).toBeInTheDocument();
     await expect.element(screen.getByLabelText("Project instructions")).not.toBeInTheDocument();
@@ -321,12 +330,10 @@ describe("ProjectOrchestratorSettings", () => {
 
   it("keeps online checkout 1 editable when checkout 0 is offline", async () => {
     setupDefaults();
-    vi.mocked(useEnvironments).mockReturnValue(
-      makeEnvironments([
-        { environmentId: capableEnv, phase: "offline" },
-        { environmentId: secondCapableEnv, phase: "connected" },
-      ]),
-    );
+    mockEnvironments([
+      { environmentId: capableEnv, phase: "offline", projectOrchestration: true },
+      { environmentId: secondCapableEnv, phase: "connected", projectOrchestration: true },
+    ]);
     vi.mocked(useServerConfigs).mockReturnValue(
       new Map([
         [capableEnv, makeConfig(true)],

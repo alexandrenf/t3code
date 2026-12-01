@@ -1,8 +1,11 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  getOrchestratorWorkers,
+  buildOrchestratorSummaryItems,
+  resolveOrchestratorWorkerStatus,
+  sortOrchestratorWorkers,
   summarizeOrchestratorWorkers,
+  type OrchestratorWorkerStatus,
 } from "@t3tools/client-runtime/project-orchestrator";
 import {
   isAtomCommandInterrupted,
@@ -23,21 +26,15 @@ import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
-import { useQuietThreadShells } from "../../state/entities";
+import { useOrchestratorWorkers } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import {
-  buildOrchestratorSummaryItems,
-  resolveOrchestratorWorkerChipStatus,
-  sortOrchestratorWorkersForBoard,
-  type OrchestratorWorkerChipStatus,
-} from "./OrchestratorWorkerBoard.logic";
 
-const STATUS_DOT_CLASS: Record<OrchestratorWorkerChipStatus, string> = {
+const STATUS_DOT_CLASS: Record<OrchestratorWorkerStatus, string> = {
   approval: "bg-warning",
   input: "bg-indigo-500 dark:bg-indigo-400",
   failed: "bg-error",
@@ -53,7 +50,7 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
 }) {
   const { orchestratorRef, projectId, onNavigateToThread, onOpenProjectInstructions } = props;
   const gt = useGT();
-  const threads = useQuietThreadShells();
+  const managedWorkers = useOrchestratorWorkers(orchestratorRef);
   const canOperate = useEnvironmentScope(
     orchestratorRef.environmentId,
     AuthOrchestrationOperateScope,
@@ -79,11 +76,11 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
     return surface?.kind === "thread" ? surface.threadId : null;
   });
 
-  const workers = sortOrchestratorWorkersForBoard(getOrchestratorWorkers(threads, orchestratorRef));
+  const workers = sortOrchestratorWorkers(managedWorkers);
   const counts = summarizeOrchestratorWorkers(workers);
   const summaryItems = buildOrchestratorSummaryItems(counts);
 
-  const summaryLabel = (status: OrchestratorWorkerChipStatus, count: number): string => {
+  const summaryLabel = (status: OrchestratorWorkerStatus, count: number): string => {
     switch (status) {
       case "working":
         return gt("{count} working", { count });
@@ -98,7 +95,7 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
     }
   };
 
-  const workerStatusLabel = (status: OrchestratorWorkerChipStatus): string => {
+  const workerStatusLabel = (status: OrchestratorWorkerStatus): string => {
     switch (status) {
       case "approval":
         return gt("Needs approval");
@@ -212,7 +209,7 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
       {workers.length > 0 ? (
         <div className="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto">
           {workers.map((worker) => {
-            const chipStatus = resolveOrchestratorWorkerChipStatus(worker);
+            const chipStatus = resolveOrchestratorWorkerStatus(worker);
             const muted = worker.orchestratorMuted === true;
             const isOpen = activeRightPanelThreadId === worker.id;
             const statusText = workerStatusLabel(chipStatus);

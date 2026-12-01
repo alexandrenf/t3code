@@ -2,8 +2,11 @@ import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildOrchestratorSummaryItems,
   getOrchestratorWorkers,
+  getProjectOrchestratorFromIndex,
   getProjectOrchestratorThread,
+  indexProjectOrchestrators,
   isManagedWorkerThread,
   isOrchestratorThread,
   resolveOrchestratorWorkerStatus,
@@ -161,5 +164,114 @@ describe("projectOrchestrator helpers", () => {
         orchestratorThreadId: null,
       })?.id,
     ).toBe(staleOrchestrator.id);
+  });
+
+  it("indexes project orchestrators once with identical semantics to getProjectOrchestratorThread", () => {
+    const otherEnvId = EnvironmentId.make("env-remote");
+    const otherProjectId = ProjectId.make("proj-2");
+    const activeOrch = makeShell({ id: orchestratorId, role: "orchestrator" });
+    const secondOrchSameProject = makeShell({
+      id: ThreadId.make("thread-orch-second"),
+      role: "orchestrator",
+    });
+    const archivedOrch = makeShell({
+      id: ThreadId.make("thread-orch-archived"),
+      role: "orchestrator",
+      archivedAt: "2026-11-30T01:00:00.000Z",
+    });
+    const deletedOrch = makeShell({
+      id: ThreadId.make("thread-orch-deleted"),
+      role: "orchestrator",
+      deletedAt: "2026-11-30T01:00:00.000Z",
+    });
+    const remoteOrch = makeShell({
+      id: orchestratorId,
+      environmentId: otherEnvId,
+      projectId: otherProjectId,
+      role: "orchestrator",
+    });
+    const threads = [archivedOrch, deletedOrch, activeOrch, secondOrchSameProject, remoteOrch];
+    const index = indexProjectOrchestrators(threads);
+
+    const cases: ReadonlyArray<
+      Pick<EnvironmentProject, "environmentId" | "id" | "orchestratorThreadId"> | null | undefined
+    > = [
+      null,
+      undefined,
+      { environmentId: envId, id: projectId, orchestratorThreadId: orchestratorId },
+      { environmentId: envId, id: projectId, orchestratorThreadId: archivedOrch.id },
+      { environmentId: envId, id: projectId, orchestratorThreadId: deletedOrch.id },
+      { environmentId: envId, id: projectId, orchestratorThreadId: ThreadId.make("missing") },
+      { environmentId: envId, id: projectId, orchestratorThreadId: null },
+      { environmentId: otherEnvId, id: otherProjectId, orchestratorThreadId: null },
+      { environmentId: otherEnvId, id: projectId, orchestratorThreadId: null },
+    ];
+
+    for (const project of cases) {
+      expect(getProjectOrchestratorFromIndex(index, project)).toBe(
+        getProjectOrchestratorThread(threads, project),
+      );
+    }
+    expect(
+      getProjectOrchestratorFromIndex(index, {
+        environmentId: envId,
+        id: projectId,
+        orchestratorThreadId: null,
+      })?.id,
+    ).toBe(activeOrch.id);
+    expect(
+      getProjectOrchestratorFromIndex(index, {
+        environmentId: envId,
+        id: projectId,
+        orchestratorThreadId: archivedOrch.id,
+      }),
+    ).toBeNull();
+  });
+
+  it("builds ordered non-zero orchestrator summary items", () => {
+    expect(
+      buildOrchestratorSummaryItems({
+        total: 0,
+        working: 0,
+        needsInput: 0,
+        needsApproval: 0,
+        failed: 0,
+        ready: 0,
+        muted: 2,
+      }),
+    ).toEqual([]);
+
+    expect(
+      buildOrchestratorSummaryItems({
+        total: 9,
+        working: 2,
+        needsInput: 1,
+        needsApproval: 3,
+        failed: 1,
+        ready: 2,
+        muted: 1,
+      }),
+    ).toEqual([
+      { status: "approval", count: 3 },
+      { status: "input", count: 1 },
+      { status: "failed", count: 1 },
+      { status: "working", count: 2 },
+      { status: "ready", count: 2 },
+    ]);
+
+    expect(
+      buildOrchestratorSummaryItems({
+        total: 3,
+        working: 2,
+        needsInput: 0,
+        needsApproval: 0,
+        failed: 0,
+        ready: 1,
+        muted: 0,
+      }),
+    ).toEqual([
+      { status: "working", count: 2 },
+      { status: "ready", count: 1 },
+    ]);
   });
 });

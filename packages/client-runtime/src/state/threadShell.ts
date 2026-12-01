@@ -37,7 +37,25 @@ const EMPTY_SIDE_CHATS_BY_PARENT: ReadonlyMap<
   ThreadId,
   ReadonlyArray<OrchestrationV2ThreadShell>
 > = new Map();
+const EMPTY_MANAGED_WORKERS_BY_ORCHESTRATOR: ReadonlyMap<
+  ThreadId,
+  ReadonlyArray<OrchestrationV2ThreadShell>
+> = new Map();
+const EMPTY_CHILD_THREADS_BY_PARENT: ReadonlyMap<
+  string,
+  ReadonlyArray<OrchestrationV2ThreadShell>
+> = new Map();
+const EMPTY_SCOPED_CHILD_THREADS_BY_PARENT: ReadonlyMap<
+  string,
+  ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly thread: OrchestrationV2ThreadShell;
+  }>
+> = new Map();
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
+const EMPTY_THREAD_SHELLS_ATOM = Atom.make(EMPTY_THREAD_SHELLS).pipe(
+  Atom.withLabel("environment-thread-shells:empty"),
+);
 const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ProjectId,
   ReadonlyArray<ScopedThreadRef>
@@ -273,6 +291,7 @@ export function childThreadInputsTitle(
 }
 
 const sameWireThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
+const sameForkedFrom = Schema.toEquivalence(OrchestrationV2ThreadShell.fields.forkedFrom);
 
 // While a run streams, the server bumps the shell's timestamps, item counts and
 // latest message several times a second. Only the zero crossing of the counts
@@ -305,6 +324,88 @@ function sameApartFromStreaming(
       after,
     )
   );
+}
+
+const hasPendingShellApprovals = (thread: OrchestrationV2ThreadShell): boolean =>
+  thread.pendingRuntimeRequest !== null &&
+  thread.pendingRuntimeRequest.kind !== "user_input" &&
+  thread.pendingRuntimeRequest.kind !== "auth_refresh";
+
+const hasPendingShellUserInput = (thread: OrchestrationV2ThreadShell): boolean =>
+  thread.pendingRuntimeRequest?.kind === "user_input";
+
+const managedWorkerLatestRunStatus = (thread: OrchestrationV2ThreadShell) =>
+  thread.latestRunId === null ? undefined : thread.status === "idle" ? "completed" : thread.status;
+
+function sameManagedWorkerShell(
+  left: OrchestrationV2ThreadShell,
+  right: OrchestrationV2ThreadShell,
+): boolean {
+  if (left === right) return true;
+  return (
+    left.id === right.id &&
+    left.title === right.title &&
+    left.branch === right.branch &&
+    (left.orchestratorMuted === true) === (right.orchestratorMuted === true) &&
+    hasPendingShellApprovals(left) === hasPendingShellApprovals(right) &&
+    hasPendingShellUserInput(left) === hasPendingShellUserInput(right) &&
+    managedWorkerLatestRunStatus(left) === managedWorkerLatestRunStatus(right) &&
+    left.status === right.status
+  );
+}
+
+function sameChildIndexThread(
+  left: OrchestrationV2ThreadShell,
+  right: OrchestrationV2ThreadShell,
+): boolean {
+  if (left === right) return true;
+  return (
+    left.id === right.id &&
+    left.title === right.title &&
+    (left.archivedAt === null) === (right.archivedAt === null) &&
+    (left.deletedAt === null) === (right.deletedAt === null) &&
+    (left.orchestratorMuted === true) === (right.orchestratorMuted === true) &&
+    left.managedByThreadId === right.managedByThreadId &&
+    left.lineage.parentThreadId === right.lineage.parentThreadId &&
+    left.lineage.relationshipToParent === right.lineage.relationshipToParent &&
+    (left.lineage.sideChat === true) === (right.lineage.sideChat === true) &&
+    left.delegatedFrom?.environmentId === right.delegatedFrom?.environmentId &&
+    left.delegatedFrom?.threadId === right.delegatedFrom?.threadId &&
+    (left.forkedFrom === right.forkedFrom || sameForkedFrom(left.forkedFrom, right.forkedFrom)) &&
+    left.creationSource === right.creationSource &&
+    left.activityRunStatus === right.activityRunStatus &&
+    (left.latestRunId === null) === (right.latestRunId === null) &&
+    left.status === right.status &&
+    left.pendingRuntimeRequest?.id === right.pendingRuntimeRequest?.id &&
+    left.pendingRuntimeRequest?.kind === right.pendingRuntimeRequest?.kind &&
+    (left.pendingRuntimeRequest?.userOnly === true) ===
+      (right.pendingRuntimeRequest?.userOnly === true)
+  );
+}
+
+function sameGroupedThreadMap<K>(
+  previous: ReadonlyMap<K, ReadonlyArray<OrchestrationV2ThreadShell>>,
+  grouped: Map<K, OrchestrationV2ThreadShell[]>,
+  sameThread: (left: OrchestrationV2ThreadShell, right: OrchestrationV2ThreadShell) => boolean,
+  empty: ReadonlyMap<K, ReadonlyArray<OrchestrationV2ThreadShell>>,
+): ReadonlyMap<K, ReadonlyArray<OrchestrationV2ThreadShell>> {
+  if (grouped.size === 0) return empty;
+  const next = new Map<K, ReadonlyArray<OrchestrationV2ThreadShell>>();
+  let unchanged = grouped.size === previous.size;
+  for (const [key, threads] of grouped) {
+    const previousThreads = previous.get(key);
+    if (
+      previousThreads !== undefined &&
+      previousThreads.length === threads.length &&
+      previousThreads.every((thread, index) => sameThread(thread, threads[index]!))
+    ) {
+      next.set(key, previousThreads);
+    } else {
+      next.set(key, threads);
+      unchanged = false;
+    }
+  }
+  return unchanged ? previous : next;
 }
 
 export function createEnvironmentThreadShellAtoms(input: {
@@ -375,6 +476,36 @@ export function createEnvironmentThreadShellAtoms(input: {
       }
       return byParent ?? EMPTY_SIDE_CHATS_BY_PARENT;
     }).pipe(Atom.withLabel(`environment-side-chats-by-parent:${environmentId}`)),
+  );
+
+  // Active managed workers by orchestrator, preserving map/array identity across streaming ticks.
+  const environmentManagedWorkersByOrchestratorAtom = Atom.family(
+    (environmentId: EnvironmentId) => {
+      let previous = EMPTY_MANAGED_WORKERS_BY_ORCHESTRATOR;
+      return Atom.make((get) => {
+        const grouped = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
+        for (const thread of get(environmentThreadsAtom(environmentId))) {
+          if (
+            thread.deletedAt !== null ||
+            thread.archivedAt !== null ||
+            thread.managedByThreadId === undefined ||
+            thread.managedByThreadId === null
+          ) {
+            continue;
+          }
+          const workers = grouped.get(thread.managedByThreadId);
+          if (workers) workers.push(thread);
+          else grouped.set(thread.managedByThreadId, [thread]);
+        }
+        previous = sameGroupedThreadMap(
+          previous,
+          grouped,
+          sameManagedWorkerShell,
+          EMPTY_MANAGED_WORKERS_BY_ORCHESTRATOR,
+        );
+        return previous;
+      }).pipe(Atom.withLabel(`environment-managed-workers-by-orchestrator:${environmentId}`));
+    },
   );
 
   // What an environment's own subagents ask. Kept apart from the tasks other
@@ -549,49 +680,82 @@ export function createEnvironmentThreadShellAtoms(input: {
     return false;
   }).pipe(Atom.withLabel("environment-has-child-thread-inputs"));
 
+  const environmentChildThreadsByParentAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous = EMPTY_CHILD_THREADS_BY_PARENT;
+    return Atom.make((get) => {
+      const grouped = new Map<string, OrchestrationV2ThreadShell[]>();
+      const addChild = (parent: ScopedThreadRef, thread: OrchestrationV2ThreadShell) => {
+        const parentKey = threadKey(parent);
+        const siblings = grouped.get(parentKey);
+        if (siblings) siblings.push(thread);
+        else grouped.set(parentKey, [thread]);
+      };
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        const parent = thread.lineage.parentThreadId;
+        if (
+          parent !== null &&
+          (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true)
+        ) {
+          addChild({ environmentId, threadId: parent }, thread);
+        } else if (thread.delegatedFrom !== undefined) {
+          addChild(thread.delegatedFrom, thread);
+        } else if (
+          thread.managedByThreadId !== undefined &&
+          thread.managedByThreadId !== null &&
+          thread.orchestratorMuted !== true &&
+          thread.archivedAt === null &&
+          thread.deletedAt === null
+        ) {
+          addChild({ environmentId, threadId: thread.managedByThreadId }, thread);
+        }
+      }
+      previous = sameGroupedThreadMap(
+        previous,
+        grouped,
+        sameChildIndexThread,
+        EMPTY_CHILD_THREADS_BY_PARENT,
+      );
+      return previous;
+    }).pipe(Atom.withLabel(`environment-child-threads-by-parent:${environmentId}`));
+  });
+
+  const childThreadsByParentAtom = Atom.make((get) => {
+    const children = new Map<
+      string,
+      Array<{
+        readonly environmentId: EnvironmentId;
+        readonly thread: OrchestrationV2ThreadShell;
+      }>
+    >();
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      for (const [parentKey, siblings] of get(environmentChildThreadsByParentAtom(environmentId))) {
+        let entries = children.get(parentKey);
+        if (entries === undefined) {
+          entries = [];
+          children.set(parentKey, entries);
+        }
+        for (const thread of siblings) {
+          entries.push({ environmentId, thread });
+        }
+      }
+    }
+    return children.size === 0 ? EMPTY_SCOPED_CHILD_THREADS_BY_PARENT : children;
+  }).pipe(Atom.withLabel("environment-child-threads-by-parent"));
+
   // Child approvals and questions are hidden with their sidebar rows. Read their
   // shell summaries, without subscribing to every child transcript. A task
   // delegated to a linked environment is a child too, with its own subagents.
   const childThreadInputsAtomFamily = Atom.family((key: string) => {
-    let previous: ReadonlyArray<EnvironmentThreadShell> = [];
+    let previous = EMPTY_THREAD_SHELLS;
     return Atom.make((get) => {
       if (!get(hasChildThreadInputsAtom)) {
-        if (previous.length !== 0) previous = [];
+        previous = EMPTY_THREAD_SHELLS;
         return previous;
       }
-      const children = new Map<
-        string,
-        Array<{ environmentId: EnvironmentId; thread: OrchestrationV2ThreadShell }>
-      >();
-      const addChild = (
-        parent: ScopedThreadRef,
-        environmentId: EnvironmentId,
-        thread: OrchestrationV2ThreadShell,
-      ) => {
-        const siblings = children.get(threadKey(parent));
-        if (siblings) siblings.push({ environmentId, thread });
-        else children.set(threadKey(parent), [{ environmentId, thread }]);
-      };
-      for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-        for (const thread of get(environmentThreadsAtom(environmentId))) {
-          const parent = thread.lineage.parentThreadId;
-          if (
-            parent !== null &&
-            (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true)
-          ) {
-            addChild({ environmentId, threadId: parent }, environmentId, thread);
-          } else if (thread.delegatedFrom !== undefined) {
-            addChild(thread.delegatedFrom, environmentId, thread);
-          } else if (
-            thread.managedByThreadId !== undefined &&
-            thread.managedByThreadId !== null &&
-            thread.orchestratorMuted !== true &&
-            thread.archivedAt === null &&
-            thread.deletedAt === null
-          ) {
-            addChild({ environmentId, threadId: thread.managedByThreadId }, environmentId, thread);
-          }
-        }
+      const children = get(childThreadsByParentAtom);
+      if (!children.has(key)) {
+        previous = EMPTY_THREAD_SHELLS;
+        return previous;
       }
       const seen = new Set<string>([key]);
       const pending = [key];
@@ -660,6 +824,42 @@ export function createEnvironmentThreadShellAtoms(input: {
       previous = next;
       return next;
     }).pipe(Atom.withLabel(`environment-side-chats:${key}`));
+  });
+
+  const managedWorkersAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    let previous = EMPTY_THREAD_SHELLS;
+    return Atom.make((get) => {
+      const workers = get(environmentManagedWorkersByOrchestratorAtom(ref.environmentId)).get(
+        ref.threadId,
+      );
+      if (workers === undefined) {
+        previous = EMPTY_THREAD_SHELLS;
+        return previous;
+      }
+      const subagentRequests = get(pendingSubagentRequestsAtom(ref.environmentId));
+      const next = workers.map((thread) =>
+        scopedThread(ref.environmentId, thread, subagentRequests),
+      );
+      if (
+        previous.length === next.length &&
+        previous.every(
+          (thread, index) =>
+            thread.id === next[index]?.id &&
+            thread.title === next[index]?.title &&
+            thread.branch === next[index]?.branch &&
+            (thread.orchestratorMuted === true) === (next[index]?.orchestratorMuted === true) &&
+            thread.hasPendingApprovals === next[index]?.hasPendingApprovals &&
+            thread.hasPendingUserInput === next[index]?.hasPendingUserInput &&
+            thread.latestRun?.status === next[index]?.latestRun?.status &&
+            thread.source.status === next[index]?.source.status,
+        )
+      ) {
+        return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`environment-managed-workers:${key}`));
   });
 
   const threadShellsForProjectRefsAtomFamily = Atom.family((key: string) => {
@@ -850,6 +1050,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     environmentThreadIndexAtom,
     environmentThreadRefsAtom,
     environmentThreadRefsByProjectAtom,
+    environmentManagedWorkersByOrchestratorAtom,
     threadRefsAtom,
     threadShellsAtom,
     visibleThreadShellsAtom,
@@ -865,5 +1066,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     quietThreadShellAtom: (ref: ScopedThreadRef) => quietThreadShellAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef) => childThreadInputsAtomFamily(threadKey(ref)),
     sideChatsAtom: (ref: ScopedThreadRef) => sideChatsAtomFamily(threadKey(ref)),
+    managedWorkersAtom: (ref: ScopedThreadRef | null | undefined) =>
+      ref == null ? EMPTY_THREAD_SHELLS_ATOM : managedWorkersAtomFamily(threadKey(ref)),
   };
 }

@@ -7,7 +7,7 @@ import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { readLocalApi } from "../../localApi";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useQuietThreadShells } from "../../state/entities";
+import { useOrchestratorWorkers, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { makeThreadFixture } from "../../test-fixtures";
@@ -32,7 +32,8 @@ describe("OrchestratorWorkerBoard", () => {
       title: "Worker Alpha",
       managedByThreadId: orchId,
     });
-    vi.mocked(useQuietThreadShells).mockReturnValue([worker]);
+    vi.mocked(useQuietThreadShells).mockClear();
+    vi.mocked(useOrchestratorWorkers).mockReturnValue([worker]);
     vi.mocked(useEnvironmentScope).mockReturnValue(true);
 
     const confirmMock = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -61,6 +62,8 @@ describe("OrchestratorWorkerBoard", () => {
     );
 
     const chip = screen.getByTestId("orchestrator-worker-chip-worker-1").element();
+    expect(useOrchestratorWorkers).toHaveBeenCalledWith(orchestratorRef);
+    expect(useQuietThreadShells).not.toHaveBeenCalled();
     expect(chip.parentElement?.className).toContain("max-h-24");
     expect(chip.parentElement?.className).toContain("overflow-y-auto");
 
@@ -89,7 +92,7 @@ describe("OrchestratorWorkerBoard", () => {
   });
 
   it("does not hijack navigation or leak isStartingFresh when switching away before settlement", async () => {
-    vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    vi.mocked(useOrchestratorWorkers).mockReturnValue([]);
     vi.mocked(useEnvironmentScope).mockReturnValue(true);
 
     let resolveConfirm!: (value: boolean) => void;
@@ -178,7 +181,7 @@ describe("OrchestratorWorkerBoard", () => {
       managedByThreadId: orchId,
       orchestratorMuted: true,
     });
-    vi.mocked(useQuietThreadShells).mockReturnValue([workerApproval, workerMuted]);
+    vi.mocked(useOrchestratorWorkers).mockReturnValue([workerApproval, workerMuted]);
     vi.mocked(useEnvironmentScope).mockReturnValue(false);
     const ensureSpy = vi.fn();
     vi.mocked(useOrchestrationCommand).mockReturnValue(ensureSpy as never);

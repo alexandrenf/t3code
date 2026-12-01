@@ -67,7 +67,29 @@ const ProjectDbRow = Schema.Struct({
   pinnedContext: Schema.fromJsonString(ProjectPinnedContext),
 });
 
-function toShell(row: ProjectRow): OrchestrationProjectShell {
+const ProjectShellDbRow = Schema.Struct({
+  projectId: ProjectId,
+  title: Schema.String,
+  hasCustomTitle: Schema.BooleanFromBit,
+  workspaceRoot: Schema.String,
+  defaultModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  defaultThreadEnvMode: Schema.NullOr(ThreadEnvMode),
+  autoPull: Schema.BooleanFromBit,
+  faviconPath: Schema.NullOr(Schema.String),
+  projectIcon: Schema.NullOr(Schema.fromJsonString(StoredProjectIcon)),
+  scripts: Schema.fromJsonString(Schema.Array(ProjectScript)),
+  trackedFolders: Schema.fromJsonString(ProjectTrackedFolders),
+  orchestratorThreadId: Schema.NullOr(ThreadId),
+  hasInstructions: Schema.BooleanFromBit,
+  pinnedContextCount: Schema.Number,
+  pinnedAt: Schema.NullOr(IsoDateTime),
+  archivedAt: Schema.NullOr(IsoDateTime),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+type ProjectShellDbRow = typeof ProjectShellDbRow.Type;
+
+function shellFromDbRow(row: ProjectShellDbRow): OrchestrationProjectShell {
   return {
     id: row.projectId,
     title: row.title,
@@ -82,8 +104,8 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
     scripts: row.scripts,
     trackedFolders: row.trackedFolders,
     orchestratorThreadId: row.orchestratorThreadId,
-    hasInstructions: row.instructions !== null && row.instructions.trim().length > 0,
-    pinnedContextCount: row.pinnedContext.length,
+    hasInstructions: row.hasInstructions,
+    pinnedContextCount: row.pinnedContextCount,
     pinnedAt: row.pinnedAt,
     archivedAt: row.archivedAt,
     createdAt: row.createdAt,
@@ -159,6 +181,53 @@ export const make = Effect.gen(function* () {
         ...(request.workspaceRoot === undefined
           ? []
           : [sql`workspace_root = ${request.workspaceRoot}`]),
+      ])}
+      ORDER BY created_at ASC, project_id ASC
+    `,
+  });
+
+  const selectShellRows = SqlSchema.findAll({
+    Request: Schema.Struct({
+      projectId: Schema.optional(ProjectId),
+      projectIds: Schema.optional(Schema.Array(ProjectId)),
+    }),
+    Result: ProjectShellDbRow,
+    execute: (request) => sql`
+      SELECT
+        project_id AS "projectId",
+        title,
+        has_custom_title AS "hasCustomTitle",
+        workspace_root AS "workspaceRoot",
+        default_model_selection_json AS "defaultModelSelection",
+        default_thread_env_mode AS "defaultThreadEnvMode",
+        auto_pull AS "autoPull",
+        favicon_path AS "faviconPath",
+        project_icon_json AS "projectIcon",
+        scripts_json AS "scripts",
+        tracked_folders_json AS "trackedFolders",
+        orchestrator_thread_id AS "orchestratorThreadId",
+        CASE
+          WHEN instructions IS NOT NULL
+            AND length(trim(instructions, char(9, 10, 11, 12, 13, 32))) > 0
+          THEN 1
+          ELSE 0
+        END AS "hasInstructions",
+        CASE
+          WHEN pinned_context_json IS NOT NULL
+            AND json_valid(pinned_context_json)
+            AND json_type(pinned_context_json) = 'array'
+          THEN json_array_length(pinned_context_json)
+          ELSE 0
+        END AS "pinnedContextCount",
+        pinned_at AS "pinnedAt",
+        archived_at AS "archivedAt",
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
+      FROM projection_projects
+      WHERE ${sql.and([
+        sql`deleted_at IS NULL`,
+        ...(request.projectId === undefined ? [] : [sql`project_id = ${request.projectId}`]),
+        ...(request.projectIds === undefined ? [] : [sql.in("project_id", request.projectIds)]),
       ])}
       ORDER BY created_at ASC, project_id ASC
     `,
@@ -335,12 +404,20 @@ export const make = Effect.gen(function* () {
     list,
     findActiveByWorkspaceRoot,
     getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
-      return get(projectId).pipe(Effect.map(Option.map(toShell)));
+      return selectShellRows({ projectId }).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => Option.fromUndefinedOr(rows[0]).pipe(Option.map(shellFromDbRow))),
+        mapError("getShell"),
+      );
     }),
     listShells: Effect.fn("ProjectStoreV2.listShells")(function (options) {
-      return list(
-        options?.projectIds === undefined ? undefined : { projectIds: options.projectIds },
-      ).pipe(Effect.map((rows) => rows.map(toShell)));
+      return selectShellRows(
+        options?.projectIds === undefined ? {} : { projectIds: options.projectIds },
+      ).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => rows.map(shellFromDbRow)),
+        mapError("listShells"),
+      );
     }),
   });
 });

@@ -789,6 +789,320 @@ describe("v2 thread shell lists", () => {
       harness.registry.dispose();
     }
   });
+
+  it("preserves managedWorkersAtom identity across streaming-only ticks and updates on visible worker changes", () => {
+    const harness = makeHarness();
+    const orchId = ThreadId.make("thread-orch");
+    const otherOrchId = ThreadId.make("thread-orch-2");
+    const workerId = ThreadId.make("thread-worker-1");
+    const archivedWorkerId = ThreadId.make("thread-worker-archived");
+    const deletedWorkerId = ThreadId.make("thread-worker-deleted");
+    const unrelatedId = ThreadId.make("thread-unrelated");
+    const runId = RunId.make("worker-run");
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+
+    const orch: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: orchId,
+      role: "orchestrator",
+      lineage: { rootThreadId: orchId, parentThreadId: null, relationshipToParent: null },
+    };
+    const worker: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: workerId,
+      title: "Worker 1",
+      role: "worker",
+      managedByThreadId: orchId,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      branch: "feat/worker-1",
+      itemCount: 1,
+      visibleItemCount: 1,
+      lineage: { rootThreadId: workerId, parentThreadId: null, relationshipToParent: null },
+    };
+    const archivedWorker: OrchestrationV2ThreadShell = {
+      ...worker,
+      id: archivedWorkerId,
+      archivedAt: v2Now,
+    };
+    const deletedWorker: OrchestrationV2ThreadShell = {
+      ...worker,
+      id: deletedWorkerId,
+      deletedAt: v2Now,
+    };
+    const unrelated: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: unrelatedId,
+      latestRunId: RunId.make("unrelated-run"),
+      activeRunId: RunId.make("unrelated-run"),
+      status: "running",
+      lineage: { rootThreadId: unrelatedId, parentThreadId: null, relationshipToParent: null },
+    };
+
+    const setThreads = (threads: ReadonlyArray<OrchestrationV2ThreadShell>, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads,
+      });
+
+    setThreads([orch, worker, archivedWorker, deletedWorker, unrelated], 1);
+    const workersAtom = harness.threads.managedWorkersAtom({ environmentId, threadId: orchId });
+    const otherWorkersAtom = harness.threads.managedWorkersAtom({
+      environmentId,
+      threadId: otherOrchId,
+    });
+    const emptyNullAtom = harness.threads.managedWorkersAtom(null);
+    const emptyUndefinedAtom = harness.threads.managedWorkersAtom(undefined);
+    const disposeWorkers = harness.registry.mount(workersAtom);
+    const disposeOther = harness.registry.mount(otherWorkersAtom);
+    let notifications = 0;
+    const unsubscribe = harness.registry.subscribe(workersAtom, () => {
+      notifications += 1;
+    });
+    try {
+      expect(harness.registry.get(emptyNullAtom)).toEqual([]);
+      expect(harness.registry.get(emptyUndefinedAtom)).toBe(harness.registry.get(emptyNullAtom));
+      expect(harness.registry.get(otherWorkersAtom)).toEqual([]);
+
+      const initial = harness.registry.get(workersAtom);
+      expect(initial.map((thread) => thread.id)).toEqual([workerId]);
+      notifications = 0;
+
+      // Streaming-only tick on an unrelated running thread keeps exact array reference.
+      setThreads(
+        [
+          orch,
+          worker,
+          archivedWorker,
+          deletedWorker,
+          { ...unrelated, updatedAt: at(1), itemCount: 5, visibleItemCount: 4 },
+        ],
+        2,
+      );
+      expect(harness.registry.get(workersAtom)).toBe(initial);
+      expect(notifications).toBe(0);
+
+      // Streaming-only tick on the running worker itself keeps exact array reference.
+      const streamedWorker: OrchestrationV2ThreadShell = {
+        ...worker,
+        updatedAt: at(2),
+        itemCount: 8,
+        visibleItemCount: 6,
+      };
+      setThreads([orch, streamedWorker, archivedWorker, deletedWorker, unrelated], 3);
+      expect(harness.registry.get(workersAtom)).toBe(initial);
+      expect(notifications).toBe(0);
+
+      // Worker title change emits a new array.
+      const renamedWorker: OrchestrationV2ThreadShell = { ...streamedWorker, title: "Worker 1A" };
+      setThreads([orch, renamedWorker, unrelated], 4);
+      const afterRename = harness.registry.get(workersAtom);
+      expect(afterRename).not.toBe(initial);
+      expect(afterRename[0]?.title).toBe("Worker 1A");
+
+      // Worker branch change emits a new array.
+      const rebranchedWorker: OrchestrationV2ThreadShell = {
+        ...renamedWorker,
+        branch: "feat/worker-1-v2",
+      };
+      setThreads([orch, rebranchedWorker, unrelated], 5);
+      const afterBranch = harness.registry.get(workersAtom);
+      expect(afterBranch).not.toBe(afterRename);
+      expect(afterBranch[0]?.branch).toBe("feat/worker-1-v2");
+
+      // Worker mute change emits a new array.
+      const mutedWorker: OrchestrationV2ThreadShell = {
+        ...rebranchedWorker,
+        orchestratorMuted: true,
+      };
+      setThreads([orch, mutedWorker, unrelated], 6);
+      const afterMute = harness.registry.get(workersAtom);
+      expect(afterMute).not.toBe(afterBranch);
+      expect(afterMute[0]?.orchestratorMuted).toBe(true);
+
+      // Worker status change emits a new array.
+      const failedWorker: OrchestrationV2ThreadShell = {
+        ...mutedWorker,
+        activeRunId: null,
+        status: "failed",
+      };
+      setThreads([orch, failedWorker, unrelated], 7);
+      const afterFailed = harness.registry.get(workersAtom);
+      expect(afterFailed).not.toBe(afterMute);
+      expect(afterFailed[0]?.latestRun?.status).toBe("failed");
+      expect(afterFailed[0]?.source.status).toBe("failed");
+    } finally {
+      unsubscribe();
+      disposeOther();
+      disposeWorkers();
+      harness.registry.dispose();
+    }
+  });
+
+  it("performs zero childThreadInputsAtomFamily rebuilds on streaming-only ticks while a worker awaits user_input", () => {
+    const harness = makeHarness();
+    const orchId = ThreadId.make("thread-orch");
+    const waitingWorkerId = ThreadId.make("thread-worker-waiting");
+    const runningThreadId = ThreadId.make("thread-streaming");
+    const paneTwoId = ThreadId.make("thread-pane-2");
+    const paneThreeId = ThreadId.make("thread-pane-3");
+    const runId = RunId.make("streaming-run");
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+
+    const orch: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: orchId,
+      role: "orchestrator",
+      lineage: { rootThreadId: orchId, parentThreadId: null, relationshipToParent: null },
+    };
+    const waitingWorker: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: waitingWorkerId,
+      title: "Waiting worker",
+      role: "worker",
+      managedByThreadId: orchId,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "waiting",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("req-worker-input"),
+        kind: "user_input",
+        createdAt: v2Now,
+      },
+      lineage: { rootThreadId: waitingWorkerId, parentThreadId: null, relationshipToParent: null },
+    };
+    const runningThread: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: runningThreadId,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+      lineage: { rootThreadId: runningThreadId, parentThreadId: null, relationshipToParent: null },
+    };
+    let parentIdReads = 0;
+    const instrumentedSubagent: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("thread-subagent-idle"),
+      creationSource: "mcp",
+      lineage: {
+        rootThreadId: runningThreadId,
+        relationshipToParent: "subagent",
+        get parentThreadId() {
+          parentIdReads += 1;
+          return runningThreadId;
+        },
+      },
+    };
+
+    const setThreads = (threads: ReadonlyArray<OrchestrationV2ThreadShell>, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads,
+      });
+
+    setThreads([orch, waitingWorker, runningThread, instrumentedSubagent], 1);
+
+    const orchInputs = harness.threads.childThreadInputsAtom({ environmentId, threadId: orchId });
+    const paneTwoInputs = harness.threads.childThreadInputsAtom({
+      environmentId,
+      threadId: paneTwoId,
+    });
+    const paneThreeInputs = harness.threads.childThreadInputsAtom({
+      environmentId,
+      threadId: paneThreeId,
+    });
+
+    const disposeOrch = harness.registry.mount(orchInputs);
+    const disposeTwo = harness.registry.mount(paneTwoInputs);
+    const disposeThree = harness.registry.mount(paneThreeInputs);
+
+    let orchRebuilds = 0;
+    let paneTwoRebuilds = 0;
+    let paneThreeRebuilds = 0;
+    const unsubOrch = harness.registry.subscribe(orchInputs, () => {
+      orchRebuilds += 1;
+    });
+    const unsubTwo = harness.registry.subscribe(paneTwoInputs, () => {
+      paneTwoRebuilds += 1;
+    });
+    const unsubThree = harness.registry.subscribe(paneThreeInputs, () => {
+      paneThreeRebuilds += 1;
+    });
+
+    try {
+      const initialOrch = harness.registry.get(orchInputs);
+      const initialTwo = harness.registry.get(paneTwoInputs);
+      const initialThree = harness.registry.get(paneThreeInputs);
+      expect(initialOrch.map((thread) => thread.id)).toEqual([waitingWorkerId]);
+      expect(initialTwo).toEqual([]);
+      expect(initialThree).toEqual([]);
+
+      orchRebuilds = 0;
+      paneTwoRebuilds = 0;
+      paneThreeRebuilds = 0;
+      parentIdReads = 0;
+
+      // Streaming-only ticks on an unrelated running thread and on the waiting worker itself.
+      setThreads(
+        [
+          orch,
+          waitingWorker,
+          { ...runningThread, updatedAt: at(1), itemCount: 5, visibleItemCount: 3 },
+          instrumentedSubagent,
+        ],
+        2,
+      );
+      setThreads(
+        [
+          orch,
+          { ...waitingWorker, updatedAt: at(2), itemCount: 4, visibleItemCount: 2 },
+          { ...runningThread, updatedAt: at(2), itemCount: 9, visibleItemCount: 6 },
+          instrumentedSubagent,
+        ],
+        3,
+      );
+
+      expect(harness.registry.get(orchInputs)).toBe(initialOrch);
+      expect(harness.registry.get(paneTwoInputs)).toBe(initialTwo);
+      expect(harness.registry.get(paneThreeInputs)).toBe(initialThree);
+      expect(orchRebuilds).toBe(0);
+      expect(paneTwoRebuilds).toBe(0);
+      expect(paneThreeRebuilds).toBe(0);
+      // Constant per-env reads per tick (localSubagentRequestsAtom + shared child index = 2/tick),
+      // independent of the 3 mounted panes (previously (1 + 3) * 2 = 8 reads).
+      expect(parentIdReads).toBe(4);
+
+      // Actual title update propagates immediately to the orchestrator pane only.
+      setThreads(
+        [
+          orch,
+          { ...waitingWorker, title: "Waiting worker renamed" },
+          runningThread,
+          instrumentedSubagent,
+        ],
+        4,
+      );
+      const renamedOrch = harness.registry.get(orchInputs);
+      expect(renamedOrch).not.toBe(initialOrch);
+      expect(renamedOrch[0]?.title).toBe("Waiting worker renamed");
+      expect(orchRebuilds).toBe(1);
+      expect(paneTwoRebuilds).toBe(0);
+      expect(paneThreeRebuilds).toBe(0);
+    } finally {
+      unsubThree();
+      unsubTwo();
+      unsubOrch();
+      disposeThree();
+      disposeTwo();
+      disposeOrch();
+      harness.registry.dispose();
+    }
+  });
 });
 
 describe("resolveListedAncestorThreadRef", () => {

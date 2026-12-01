@@ -3,7 +3,11 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-const persisted = vi.hoisted(() => ({ title: "", canOperate: true }));
+const persisted = vi.hoisted(() => ({
+  title: "",
+  canOperate: true,
+  metadataUpdates: [] as Array<Record<string, unknown>>,
+}));
 const openMenu = vi.hoisted(() => vi.fn());
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -13,8 +17,11 @@ vi.mock(import("../../state/session"), async (importOriginal) => ({
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
   ...(await importOriginal()),
   useOrchestrationCommand: (() =>
-    async ({ input }: { input: { title: string } }) => {
-      persisted.title = input.title;
+    async ({ input }: { input: { title?: string } & Record<string, unknown> }) => {
+      persisted.metadataUpdates.push(input);
+      if (typeof input.title === "string") {
+        persisted.title = input.title;
+      }
       return { _tag: "Success" };
     }) as never,
 }));
@@ -154,6 +161,14 @@ it("keeps managed-worker pill compact so it clears floating header controls at 3
   await expect.element(pill).toBeVisible();
   await expect.element(muteButton).toHaveAttribute("aria-pressed", "false");
   await expect.element(detachButton).toBeVisible();
+
+  persisted.metadataUpdates.length = 0;
+  await userEvent.click(muteButton);
+  await userEvent.click(detachButton);
+  expect(persisted.metadataUpdates).toEqual([
+    { threadId: ThreadId.make("worker-1"), orchestratorMuted: true },
+    { threadId: ThreadId.make("worker-1"), managedByThreadId: null },
+  ]);
 
   // At 375px (< sm), pill compacts to icon-only so it stays left of the ~117px floating right-panel controls.
   const compactLabel = pill.getByText("Orchestrator", { exact: true });

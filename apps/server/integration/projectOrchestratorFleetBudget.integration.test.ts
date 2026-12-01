@@ -156,6 +156,39 @@ it.layer(layerTest)("project orchestrator 50-worker wire budget", (it) => {
         const snapshotBytes = Buffer.byteLength(JSON.stringify(snapshot), "utf8");
         // 51 shells should stay compact (< 128 KB uncompressed JSON).
         assert.isBelow(snapshotBytes, 128_000);
+
+        // SQL-computed ProjectStore.listShells computes hasInstructions & pinnedContextCount
+        // directly in SQL (including treating whitespace-only instructions as false).
+        const emptyProjectId = ProjectId.make("proj-whitespace");
+        yield* projectStore.apply({
+          ...projectCreated,
+          sequence: 2,
+          eventId: EventId.make("ev-proj-2"),
+          aggregateId: emptyProjectId,
+          commandId: CommandId.make("cmd-proj-2"),
+          correlationId: CommandId.make("cmd-proj-2"),
+          payload: {
+            projectId: emptyProjectId,
+            title: "Whitespace Project",
+            workspaceRoot: "/tmp/whitespace",
+            defaultModelSelection: null,
+            scripts: [],
+            instructions: "  \n\t\r  ",
+            pinnedContext: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        });
+        const shells = yield* projectStore.listShells();
+        const fleetShell = shells.find((entry) => entry.id === projectId);
+        const whitespaceShell = shells.find((entry) => entry.id === emptyProjectId);
+        assert.isDefined(fleetShell);
+        assert.isDefined(whitespaceShell);
+        assert.equal(fleetShell?.hasInstructions, true);
+        assert.equal(fleetShell?.pinnedContextCount, 16);
+        assert.equal(whitespaceShell?.hasInstructions, false);
+        assert.equal(whitespaceShell?.pinnedContextCount, 0);
+        assert.isBelow(Buffer.byteLength(JSON.stringify(shells), "utf8"), 4_096);
       }),
   );
 });

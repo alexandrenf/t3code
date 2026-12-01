@@ -561,7 +561,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
         .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+      const applySavedSettings = yield* withSavedProjectSettings;
+      return {
+        ...page,
+        projects: page.projects.map((project) => {
+          const {
+            instructions: _instructions,
+            pinnedContext: _pinnedContext,
+            ...compact
+          } = applySavedSettings(project);
+          return compact;
+        }),
+      };
     }),
   ),
   t3_project_read: McpToolAccess.reads((input) =>

@@ -19,6 +19,7 @@ function deferred<T>() {
 
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
+  supportsProjectOrchestration: false,
   effects: [] as string[],
   completed: deferred<void>(),
   show: vi.fn<
@@ -54,6 +55,7 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readEnvironmentSupportsProjectOrchestration: () => state.supportsProjectOrchestration,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -66,7 +68,6 @@ vi.mock("../state/entities", () => ({
   }),
   readThreadShells: () => [],
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
-  useServerConfigs: () => new Map(),
 }));
 vi.mock("../state/projects", () => ({
   projectEnvironment: { ensureOrchestrator: "ensureOrchestrator" },
@@ -170,6 +171,7 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 
 beforeEach(() => {
   state.granted = new Set(["primary"]);
+  state.supportsProjectOrchestration = false;
   state.effects = [];
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -202,5 +204,13 @@ describe("thread menu permissions", () => {
     expect(items[0]?.disabled).not.toBe(true);
     expect(state.effects).toEqual(["find"]);
     expect(onFind).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("reads project orchestration capability on demand without subscribing to server configs", () => {
+    const menu = createMenu();
+    expect(menu.readMenu()?.items.some((item) => item.id === "attach-to-orchestrator")).toBe(false);
+
+    state.supportsProjectOrchestration = true;
+    expect(menu.readMenu()?.items.some((item) => item.id === "attach-to-orchestrator")).toBe(true);
   });
 });

@@ -114,38 +114,42 @@ export interface ProjectContextChunk {
   readonly text: string;
 }
 
+function utf8CharBytes(cp: number): number {
+  return cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+}
+
 /** Splits UTF-8 text into chunks of at most `maxBodyBytes` without breaking code points. */
 function splitUtf8Text(text: string, maxBodyBytes: number): ReadonlyArray<string> {
   if (text.length === 0) return [];
   if (byteLength(text) <= maxBodyBytes) return [text];
-  const codePoints = Array.from(text);
   const chunks: Array<string> = [];
   let start = 0;
   const minPreferredSplitBytes = Math.floor(maxBodyBytes * 0.25);
-  while (start < codePoints.length) {
+  while (start < text.length) {
     let bytes = 0;
     let end = start;
     let lastParagraphEnd = -1;
     let lastLineEnd = -1;
     let lastSpaceEnd = -1;
-    while (end < codePoints.length) {
-      const char = codePoints[end]!;
-      const charBytes = byteLength(char);
+    while (end < text.length) {
+      const cp = text.codePointAt(end)!;
+      const charBytes = utf8CharBytes(cp);
+      const step = cp > 0xffff ? 2 : 1;
       if (bytes + charBytes > maxBodyBytes && end > start) break;
       bytes += charBytes;
-      end += 1;
+      end += step;
       if (bytes >= minPreferredSplitBytes) {
-        if (char === "\n" && end >= 2 && codePoints[end - 2] === "\n") {
+        if (cp === 0x0a && end >= start + 2 && text.charCodeAt(end - 2) === 0x0a) {
           lastParagraphEnd = end;
-        } else if (char === "\n") {
+        } else if (cp === 0x0a) {
           lastLineEnd = end;
-        } else if (char === " " || char === "\t") {
+        } else if (cp === 0x20 || cp === 0x09) {
           lastSpaceEnd = end;
         }
       }
     }
     const splitAt =
-      end === codePoints.length
+      end === text.length
         ? end
         : lastParagraphEnd > start
           ? lastParagraphEnd
@@ -154,8 +158,7 @@ function splitUtf8Text(text: string, maxBodyBytes: number): ReadonlyArray<string
             : lastSpaceEnd > start
               ? lastSpaceEnd
               : end;
-    const raw = codePoints.slice(start, splitAt).join("");
-    const cleaned = raw.trim();
+    const cleaned = text.slice(start, splitAt).trim();
     if (cleaned.length > 0) chunks.push(cleaned);
     start = splitAt;
   }

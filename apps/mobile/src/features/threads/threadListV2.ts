@@ -517,6 +517,59 @@ export function getThreadListV2OrderedSection(input: {
   return applyPendingThreadOrder(ordered, input.section, pending);
 }
 
+export function partitionThreadArrangementSections(input: {
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly now: string;
+  readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly pendingOrder?: PendingThreadOrder | null;
+  readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly workingShelfEnabled?: boolean;
+  readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
+}): {
+  readonly pinned: EnvironmentThreadShell[];
+  readonly active: EnvironmentThreadShell[];
+  readonly snoozed: EnvironmentThreadShell[];
+  readonly settled: EnvironmentThreadShell[];
+} {
+  const shared = {
+    threads: input.threads,
+    now: input.now,
+    queuedThreadKeys: input.queuedThreadKeys,
+    pendingOrder: input.pendingOrder,
+    settlementEnvironmentIds: input.settlementEnvironmentIds,
+    snoozeEnvironmentIds: input.snoozeEnvironmentIds,
+  };
+  const pinned = getThreadListV2OrderedSection({ ...shared, section: "pinned" });
+  const active = getThreadListV2OrderedSection({ ...shared, section: "active" });
+  const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const snoozed: EnvironmentThreadShell[] = [];
+  const settled: EnvironmentThreadShell[] = [];
+  for (const thread of input.threads) {
+    if (thread.archivedAt !== null || !isListedThreadLineage(thread.lineage)) continue;
+    const supportsSnooze = input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true;
+    if (supportsSnooze && effectiveSnoozed(thread, { now: input.now })) {
+      snoozed.push(thread);
+      continue;
+    }
+    const supportsSettlement = input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
+    const hasQueuedMessages =
+      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
+    if (supportsSettlement && thread.settledOverride === "settled" && !hasQueuedMessages) {
+      settled.push(thread);
+    }
+  }
+  return {
+    pinned,
+    active:
+      input.workingShelfEnabled === true
+        ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
+        : active,
+    snoozed,
+    settled: sortSettledThreads(settled),
+  };
+}
+
 export interface ThreadListV2Item {
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";

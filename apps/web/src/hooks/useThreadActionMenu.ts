@@ -42,10 +42,10 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsProjectOrchestration,
   readThreadShell,
   readThreadShells,
   useProjects,
-  useServerConfigs,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
@@ -83,7 +83,6 @@ export function useThreadActionMenu(input: {
   const { threadRef, projectCwd, onStartRename, onFind, canShareWithGuest } = input;
   const router = useRouter();
   const projects = useProjects();
-  const serverConfigs = useServerConfigs();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const logicalProjectKeyByPhysicalKey = buildPhysicalToLogicalProjectKeyMap({
@@ -156,9 +155,9 @@ export function useThreadActionMenu(input: {
       readThreadShells(),
       threadProject,
     );
-    const supportsProjectOrchestration =
-      serverConfigs.get(thread.environmentId)?.environment.capabilities.projectOrchestration ===
-      true;
+    const supportsProjectOrchestration = readEnvironmentSupportsProjectOrchestration(
+      thread.environmentId,
+    );
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),

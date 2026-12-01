@@ -12,6 +12,7 @@ import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
+  EMPTY_NESTED_WORKER_KEYS,
   getFallbackThreadIdAfterDelete,
   hasUnseenCompletion,
   orderItemsByPreferredIds,
@@ -1930,9 +1931,16 @@ describe("project orchestrator sidebar ordering and folder dot", () => {
       arranged.nestedWorkerKeys.has(scopedThreadKey(scopeThreadRef(localEnvironmentId, worker.id))),
     ).toBe(true);
 
-    const untouched = orderThreadsWithOrchestrators([standalone, worker]);
-    expect(untouched.threads.map((t) => t.id)).toEqual([standalone.id, worker.id]);
+    const flatInput = [standalone, worker];
+    const untouched = orderThreadsWithOrchestrators(flatInput);
+    expect(untouched.threads).toBe(flatInput);
+    expect(untouched.nestedWorkerKeys).toBe(EMPTY_NESTED_WORKER_KEYS);
     expect(untouched.nestedWorkerKeys.size).toBe(0);
+
+    const folderUntouched = orderProjectFolderThreads({ threads: flatInput });
+    expect(folderUntouched.threads).toBe(flatInput);
+    expect(folderUntouched.orchestrator).toBeNull();
+    expect(folderUntouched.nestedWorkerKeys).toBe(EMPTY_NESTED_WORKER_KEYS);
   });
 
   it("includes orchestrator and unmuted workers in resolveSidebarFolderDot while ignoring muted workers", () => {

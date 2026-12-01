@@ -1,8 +1,12 @@
+import { RegistryContext } from "@effect/atom-react";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import type { ChildThreadUserInput } from "@t3tools/client-runtime/state/thread-requests";
+import type {
+  ChildThreadApproval,
+  ChildThreadUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
 import {
   EnvironmentId,
   ProjectId,
@@ -10,30 +14,35 @@ import {
   RuntimeRequestId,
   ThreadId,
   type ProjectPinnedContextEntry,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ConfirmDialogRequest } from "../../components/ui/Dialog.types";
+import type { ComposerAttachmentUploadState } from "../../lib/composerAttachmentUploadQueue";
 import { makeThreadShellFixture } from "../../test-fixtures";
 
 type Children = { readonly children?: ReactNode };
 
 const harness = vi.hoisted(() => ({
   openLinkedThread: vi.fn(),
+  selectDetail: vi.fn(),
   dispatch: vi.fn(),
   navigate: vi.fn(),
   dialogAlert: vi.fn(),
   dialogConfirm: vi.fn<(request: ConfirmDialogRequest) => void>(),
   dismissUserInput: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
-  updateMetadata: vi.fn(async (_args?: unknown) => ({
-    _tag: "Success" as const,
-    value: undefined,
-  })),
-  ensureOrchestrator: vi.fn(async (_args?: unknown) => ({
+  updateMetadata: vi.fn(
+    async (_args?: unknown, _call?: { readonly signal?: AbortSignal }): Promise<unknown> => ({
+      _tag: "Success" as const,
+      value: undefined,
+    }),
+  ),
+  ensureOrchestrator: vi.fn(async (_args?: unknown, _call?: { readonly signal?: AbortSignal }) => ({
     _tag: "Success" as const,
     value: { threadId: ThreadId.make("orch-1") },
   })),
@@ -61,7 +70,10 @@ const harness = vi.hoisted(() => ({
   },
   threads: [] as EnvironmentThreadShell[],
   orchestratorShell: null as EnvironmentThreadShell | null,
+  quietShellByThreadId: new Map<string, EnvironmentThreadShell>(),
+  childApprovals: [] as ChildThreadApproval[],
   childUserInputs: [] as ChildThreadUserInput[],
+  pendingUserInputRenderCount: 0,
   lastPendingUserInputProps: null as null | {
     readonly onInputFocusChange?: (focused: boolean) => void;
     readonly onDismiss: () => Promise<unknown>;
@@ -331,7 +343,7 @@ vi.mock("../../lib/uuid", () => ({
   uuidv4: () => "uuid-1",
 }));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
-  useSelectWorkspaceDetail: () => () => {},
+  useSelectWorkspaceDetail: () => harness.selectDetail,
 }));
 vi.mock("./thread-inspector-navigation", () => ({
   useOpenThreadInspector: () => () => false,
@@ -345,6 +357,7 @@ vi.mock("./PendingUserInputCard", () => ({
     readonly onInputFocusChange?: (focused: boolean) => void;
     readonly onDismiss: () => Promise<unknown>;
   }) => {
+    harness.pendingUserInputRenderCount += 1;
     harness.lastPendingUserInputProps = props;
     return <div data-testid="pending-user-input-card" />;
   },
@@ -357,14 +370,27 @@ vi.mock("../../state/atom-registry", () => ({
 }));
 vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentUploadBlockReason: () => null,
-  composerAttachmentUploadsAtom: Atom.make({}),
+  composerAttachmentUploadsAtom: Atom.make<Readonly<Record<string, ComposerAttachmentUploadState>>>(
+    {},
+  ),
   composerAttachmentsStillUploading: () => false,
 }));
 vi.mock("../../state/entities", () => ({
+  useEnvironmentServerConfig: () => null,
+  useOrchestratorWorkers: (ref: ScopedThreadRef | null | undefined) =>
+    ref == null
+      ? []
+      : harness.threads.filter(
+          (thread) =>
+            thread.environmentId === ref.environmentId &&
+            thread.managedByThreadId === ref.threadId &&
+            thread.deletedAt === null &&
+            thread.archivedAt === null,
+        ),
   useProject: () => harness.routeProject,
-  useServerConfigs: () => new Map(),
-  useThreadShell: () => harness.orchestratorShell,
-  useThreadShells: () => harness.threads,
+  useQuietThreadShell: (ref: ScopedThreadRef | null) =>
+    (ref ? harness.quietShellByThreadId.get(String(ref.threadId)) : null) ??
+    harness.orchestratorShell,
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentPresentation: () => ({ isReady: true, presentation: null }),
@@ -384,14 +410,14 @@ vi.mock("../../state/question-attachment-preparation", () => ({
 }));
 vi.mock("../../state/question-attachments", () => ({
   questionAttachmentDraftKey: (...parts: string[]) => parts.join(":"),
-  questionAttachmentDraftPrefix: (...parts: string[]) => parts.join(":"),
-  questionAttachmentPreparationAtom: Atom.make({}),
+  questionAttachmentDraftPrefix: (...parts: string[]) => `${parts.join(":")}:`,
+  questionAttachmentPreparationAtom: Atom.make<Record<string, number>>({}),
 }));
 vi.mock("../../state/session", () => ({
   useEnvironmentScope: () => harness.canOperate,
 }));
 vi.mock("../../state/threads", () => ({
-  childThreadApprovalsAtom: () => Atom.make([]),
+  childThreadApprovalsAtom: () => Atom.make(harness.childApprovals),
   childThreadUserInputsAtom: () => Atom.make(harness.childUserInputs),
   threadEnvironment: {
     updateMetadata: { _tag: "updateMetadata" },
@@ -416,12 +442,20 @@ vi.mock("../../state/use-atom-command", () => ({
     }
   },
 }));
-vi.mock("../../state/use-composer-drafts", () => ({
-  clearComposerDraft: () => {},
-  composerDraftsAtom: Atom.make({}),
-  questionAttachmentDraftsAtom: () => Atom.make({}),
-}));
+vi.mock("../../state/use-composer-drafts", () => {
+  const questionDrafts = Atom.make<
+    Readonly<Record<string, { readonly attachments: ReadonlyArray<{ readonly id: string }> }>>
+  >({});
+  return {
+    clearComposerDraft: () => {},
+    composerDraftsAtom: Atom.make({}),
+    questionAttachmentDraftsAtom: () => questionDrafts,
+  };
+});
 
+import { composerAttachmentUploadsAtom } from "../../state/composer-attachment-uploads";
+import { questionAttachmentPreparationAtom } from "../../state/question-attachments";
+import { questionAttachmentDraftsAtom } from "../../state/use-composer-drafts";
 import { SettingsProjectInstructionsRouteScreen } from "../settings/SettingsProjectInstructionsRouteScreen";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { ManagedByOrchestratorBar, OrchestratorWorkerStrip } from "./OrchestratorWorkerStrip";
@@ -609,12 +643,124 @@ describe("OrchestratorWorkerStrip and ManagedByOrchestratorBar", () => {
     expect(detachButton!.disabled).toBe(false);
     expect(detachButton!.getAttribute("aria-busy")).toBeNull();
   });
+
+  it("aborts in-flight Fresh Session on unmount and skips selectDetail and Dialog.alert", async () => {
+    harness.selectDetail.mockClear();
+    harness.dialogAlert.mockClear();
+    harness.dialogConfirm.mockClear();
+    harness.ensureOrchestrator.mockReset();
+
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFreshSession:
+      | ((value: {
+          readonly _tag: "Success";
+          readonly value: { readonly threadId: ThreadId };
+        }) => void)
+      | null = null;
+    harness.ensureOrchestrator.mockImplementation((_args, call) => {
+      capturedSignal = call?.signal;
+      return new Promise((resolve) => {
+        resolveFreshSession = resolve;
+      });
+    });
+
+    harness.threads = [];
+    const rendered = renderElement(
+      <OrchestratorWorkerStrip
+        environmentId={environmentId}
+        projectId={projectId}
+        orchestratorThreadId={orchestratorId}
+        canOperateThread
+      />,
+    );
+
+    const freshSessionButton = rendered.container.querySelector(
+      'button[aria-label="Start fresh orchestrator session"]',
+    ) as HTMLButtonElement | null;
+    expect(freshSessionButton).not.toBeNull();
+
+    await act(async () => freshSessionButton!.click());
+    expect(harness.dialogConfirm).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      harness.dialogConfirm.mock.calls[0]?.[0].onConfirm();
+    });
+    expect(harness.ensureOrchestrator).toHaveBeenCalledTimes(1);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Unmount while Fresh Session RPC is still in-flight.
+    rendered[Symbol.dispose]();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Settling after unmount must neither navigate nor alert.
+    await act(async () => {
+      resolveFreshSession?.({
+        _tag: "Success",
+        value: { threadId: ThreadId.make("orch-fresh") },
+      });
+    });
+    expect(harness.selectDetail).not.toHaveBeenCalled();
+    expect(harness.dialogAlert).not.toHaveBeenCalled();
+  });
+
+  it("aborts in-flight worker metadata mutation on unmount without showing Dialog.alert", async () => {
+    harness.dialogAlert.mockClear();
+    harness.updateMetadata.mockReset();
+
+    let capturedSignal: AbortSignal | undefined;
+    let resolveMute: ((value: unknown) => void) | null = null;
+    harness.updateMetadata.mockImplementation((_args, call) => {
+      capturedSignal = call?.signal;
+      return new Promise((resolve) => {
+        resolveMute = resolve;
+      }) as ReturnType<typeof harness.updateMetadata>;
+    });
+
+    const rendered = renderElement(
+      <ManagedByOrchestratorBar
+        environmentId={environmentId}
+        threadId={workerId}
+        orchestratorThreadId={orchestratorId}
+        muted={false}
+        canOperateThread
+      />,
+    );
+
+    const muteButton = rendered.container.querySelector(
+      'button[aria-label="Mute orchestrator updates"]',
+    ) as HTMLButtonElement | null;
+    expect(muteButton).not.toBeNull();
+
+    await act(async () => muteButton!.click());
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rendered[Symbol.dispose]();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveMute?.({ _tag: "Failure", cause: new Error("boom") });
+    });
+    expect(harness.dialogAlert).not.toHaveBeenCalled();
+  });
 });
 
 describe("ChildThreadApprovals", () => {
   it("forwards onInputFocusChange and blocks dismiss when entry.userInput.dismissible is false", async () => {
     harness.dismissUserInput.mockClear();
     harness.lastPendingUserInputProps = null;
+    harness.childApprovals = [];
+    harness.quietShellByThreadId.clear();
+    harness.quietShellByThreadId.set(
+      String(workerId),
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: workerId,
+        title: "Worker Alpha",
+        managedByThreadId: orchestratorId,
+      }),
+    );
     const onInputFocusChange = vi.fn();
 
     harness.childUserInputs = [
@@ -642,6 +788,7 @@ describe("ChildThreadApprovals", () => {
       const openWorkerButton = rendered.container.querySelector(
         'button[aria-label="Open worker Worker Alpha"]',
       );
+      expect(openWorkerButton?.textContent).toContain("Open worker");
       expect(openWorkerButton?.getAttribute("data-classname")).toContain("min-h-9");
       expect(openWorkerButton?.getAttribute("data-hitslop")).toContain('"top":6');
 
@@ -679,6 +826,151 @@ describe("ChildThreadApprovals", () => {
       });
       expect(harness.dismissUserInput).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("classifies child thread buttons as Open worker, Open side chat, and Open subagent", () => {
+    const sideChatId = ThreadId.make("side-1");
+    const subagentId = ThreadId.make("sub-1");
+    harness.quietShellByThreadId.clear();
+    harness.quietShellByThreadId.set(
+      String(workerId),
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: workerId,
+        title: "Worker One",
+        managedByThreadId: orchestratorId,
+      }),
+    );
+    harness.quietShellByThreadId.set(
+      String(sideChatId),
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: sideChatId,
+        title: "Side Chat One",
+        lineage: {
+          parentThreadId: orchestratorId,
+          rootThreadId: orchestratorId,
+          relationshipToParent: null,
+          sideChat: true,
+        },
+      }),
+    );
+    harness.quietShellByThreadId.set(
+      String(subagentId),
+      makeThreadShellFixture({
+        environmentId,
+        projectId,
+        id: subagentId,
+        title: "Subagent One",
+        lineage: {
+          parentThreadId: orchestratorId,
+          rootThreadId: orchestratorId,
+          relationshipToParent: "subagent",
+        },
+      }),
+    );
+    harness.childApprovals = [
+      {
+        thread: { environmentId, threadId: workerId },
+        title: "Worker One",
+        approval: { requestId: RuntimeRequestId.make("app-1") } as never,
+      },
+      {
+        thread: { environmentId, threadId: sideChatId },
+        title: "Side Chat One",
+        approval: { requestId: RuntimeRequestId.make("app-2") } as never,
+      },
+      {
+        thread: { environmentId, threadId: subagentId },
+        title: "Subagent One",
+        approval: { requestId: RuntimeRequestId.make("app-3") } as never,
+      },
+    ];
+    harness.childUserInputs = [];
+
+    using rendered = renderElement(
+      <ChildThreadApprovals
+        threadRef={{ environmentId, threadId: orchestratorId }}
+        maxHeight={{ value: 600 } as never}
+      />,
+    );
+
+    const workerBtn = rendered.container.querySelector(
+      'button[aria-label="Open worker Worker One"]',
+    );
+    const sideChatBtn = rendered.container.querySelector(
+      'button[aria-label="Open side chat Side Chat One"]',
+    );
+    const subagentBtn = rendered.container.querySelector(
+      'button[aria-label="Open subagent Subagent One"]',
+    );
+    expect(workerBtn?.textContent).toContain("Open worker");
+    expect(sideChatBtn?.textContent).toContain("Open side chat");
+    expect(subagentBtn?.textContent).toContain("Open subagent");
+  });
+
+  it("does not re-render ChildUserInput on unrelated attachment uploads or preparation ticks", () => {
+    const registry = AtomRegistry.make();
+    const draftKey = `${environmentId}:${workerId}:req-upload:q1`;
+    const draftsAtom = questionAttachmentDraftsAtom(
+      `${environmentId}:${workerId}:`,
+    ) as unknown as Atom.Writable<
+      Readonly<Record<string, { readonly attachments: ReadonlyArray<{ readonly id: string }> }>>,
+      Readonly<Record<string, { readonly attachments: ReadonlyArray<{ readonly id: string }> }>>
+    >;
+    registry.set(draftsAtom, {
+      [draftKey]: { attachments: [{ id: "att-own" }] },
+    });
+    registry.set(composerAttachmentUploadsAtom, {});
+    registry.set(questionAttachmentPreparationAtom, {});
+
+    harness.childApprovals = [];
+    harness.childUserInputs = [
+      {
+        thread: { environmentId, threadId: workerId },
+        title: "Worker Alpha",
+        userInput: {
+          requestId: RuntimeRequestId.make("req-upload"),
+          responseCapability: "resumable",
+          dismissible: true,
+          questions: [{ id: "q1", header: "Q1", question: "Q1", options: [] }],
+        } as never,
+      },
+    ];
+    harness.pendingUserInputRenderCount = 0;
+
+    using _rendered = renderElement(
+      <RegistryContext.Provider value={registry}>
+        <ChildThreadApprovals
+          threadRef={{ environmentId, threadId: orchestratorId }}
+          maxHeight={{ value: 600 } as never}
+        />
+      </RegistryContext.Provider>,
+    );
+
+    expect(harness.pendingUserInputRenderCount).toBe(1);
+
+    // Unrelated upload and unrelated preparation key must not re-render ChildUserInput.
+    act(() => {
+      registry.set(composerAttachmentUploadsAtom, {
+        [`${environmentId}:att-unrelated`]: { status: "uploading", progress: 0.4 },
+      });
+      registry.set(questionAttachmentPreparationAtom, {
+        [`${environmentId}:other-thread:req-other:q1`]: 1,
+      });
+    });
+    expect(harness.pendingUserInputRenderCount).toBe(1);
+
+    // Updating this child question's own attachment upload DOES re-render ChildUserInput.
+    act(() => {
+      registry.set(composerAttachmentUploadsAtom, {
+        [`${environmentId}:att-unrelated`]: { status: "uploading", progress: 0.4 },
+        [`${environmentId}:att-own`]: { status: "uploading", progress: 0.5 },
+      });
+    });
+    expect(harness.pendingUserInputRenderCount).toBe(2);
   });
 });
 

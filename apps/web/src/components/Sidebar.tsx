@@ -158,7 +158,8 @@ import {
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import {
-  getProjectOrchestratorThread,
+  getProjectOrchestratorFromIndex,
+  indexProjectOrchestrators,
   isManagedWorkerThread,
   isOrchestratorThread,
 } from "@t3tools/client-runtime/project-orchestrator";
@@ -194,6 +195,7 @@ import {
   buildBulkTitleRegenerationContextMenuItem,
   buildBulkUnpinContextMenuItem,
   deleteSelectedThreadEntries,
+  EMPTY_NESTED_WORKER_KEYS,
   ADD_PROJECT_SCOPE_ITEM_VALUE,
   filterSidebarProjectScopeItems,
   firstValidTimestampMs,
@@ -436,6 +438,18 @@ function routeThreadOnly(
   return routeThread === undefined ? EMPTY_THREADS : [routeThread];
 }
 
+function collectFolderNestedWorkerKeys(
+  folders: ReadonlyArray<{ readonly nestedWorkerKeys: ReadonlySet<string> }>,
+): ReadonlySet<string> {
+  let combined: Set<string> | null = null;
+  for (const folder of folders) {
+    if (folder.nestedWorkerKeys.size === 0) continue;
+    combined ??= new Set();
+    for (const key of folder.nestedWorkerKeys) combined.add(key);
+  }
+  return combined ?? EMPTY_NESTED_WORKER_KEYS;
+}
+
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
   readonly projectScopeKey: string | null;
@@ -550,6 +564,7 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = workingShelfExpanded
     ? workingThreads
     : routeThreadOnly(workingThreads, routeRowThreadKey);
+  const orchestratorIndex = indexProjectOrchestrators(threads);
   const arrangedActive =
     folderGroups === null ? orderThreadsWithOrchestrators(activeThreads) : null;
   const displayActiveThreads = arrangedActive ? arrangedActive.threads : activeThreads;
@@ -561,10 +576,14 @@ function useSidebarThreads(input: {
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
           );
-          const groupOrchestrator =
-            folder.group.memberProjects
-              .map((member) => getProjectOrchestratorThread(threads, member))
-              .find((candidate): candidate is EnvironmentThreadShell => candidate !== null) ?? null;
+          let groupOrchestrator: EnvironmentThreadShell | null = null;
+          for (const member of folder.group.memberProjects) {
+            const candidate = getProjectOrchestratorFromIndex(orchestratorIndex, member);
+            if (candidate !== null) {
+              groupOrchestrator = candidate;
+              break;
+            }
+          }
           const configuredOrchestratorMember =
             groupOrchestrator === null
               ? (folder.group.memberProjects.find(
@@ -596,11 +615,10 @@ function useSidebarThreads(input: {
             hiddenThreads: collapsed ? collapsedHidden : EMPTY_THREADS,
           };
         });
-  const nestedWorkerKeys = new Set<string>(
+  const nestedWorkerKeys =
     projectFolders === null
-      ? (arrangedActive?.nestedWorkerKeys ?? [])
-      : projectFolders.flatMap((folder) => [...folder.nestedWorkerKeys]),
-  );
+      ? (arrangedActive?.nestedWorkerKeys ?? EMPTY_NESTED_WORKER_KEYS)
+      : collectFolderNestedWorkerKeys(projectFolders);
   const activeReorderableThreadKeys =
     nestedWorkerKeys.size === 0
       ? partition.activeReorderableThreadKeys
@@ -628,6 +646,7 @@ function useSidebarThreads(input: {
   }
   return {
     ...partition,
+    orchestratorIndex,
     activeReorderableThreadKeys,
     activeThreads: displayActiveThreads,
     nestedWorkerKeys,
@@ -1339,42 +1358,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const target = entry?.targetProject ?? group;
     void handleNewThread(scopeProjectRef(target.environmentId, target.id));
   });
-  const resolveGroupOrchestratorTarget = (group: SidebarProjectSnapshot) => {
-    const existingOrchestrator =
-      group.memberProjects
-        .map((member) => getProjectOrchestratorThread(listedThreads, member))
-        .find((candidate): candidate is EnvironmentThreadShell => candidate !== null) ?? null;
-    const [entry] = buildSidebarProjectPickerEntries({
-      groups: [group],
-      preferredProjectRef: resolveThreadActionProjectRef({
-        ...newThreadContext,
-        activeThread: newThreadContext.activeThread ?? undefined,
-      }),
-    });
-    const capableMember =
-      group.memberProjects.find(
-        (member) =>
-          serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
-          true,
-      ) ?? null;
-    const targetProject =
-      entry?.targetProject &&
-      serverConfigs.get(entry.targetProject.environmentId)?.environment.capabilities
-        .projectOrchestration === true
-        ? entry.targetProject
-        : (capableMember ?? entry?.targetProject ?? group);
-    const supportsOrchestration =
-      !group.isScratch &&
-      serverConfigs.get(targetProject.environmentId)?.environment.capabilities
-        .projectOrchestration === true;
-    return {
-      targetProject,
-      existingOrchestrator,
-      supportsOrchestration,
-    };
-  };
-
   const {
+    orchestratorIndex,
     workingShelfEnabled,
     pinnedThreads,
     draggableThreadKeys,
@@ -1430,6 +1415,51 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
+
+  const resolveGroupOrchestratorTarget = (
+    group: SidebarProjectSnapshot,
+    existingOrchestratorOverride?: EnvironmentThreadShell | null,
+  ) => {
+    let existingOrchestrator: EnvironmentThreadShell | null =
+      existingOrchestratorOverride !== undefined ? existingOrchestratorOverride : null;
+    if (existingOrchestratorOverride === undefined) {
+      for (const member of group.memberProjects) {
+        const candidate = getProjectOrchestratorFromIndex(orchestratorIndex, member);
+        if (candidate !== null) {
+          existingOrchestrator = candidate;
+          break;
+        }
+      }
+    }
+    const [entry] = buildSidebarProjectPickerEntries({
+      groups: [group],
+      preferredProjectRef: resolveThreadActionProjectRef({
+        ...newThreadContext,
+        activeThread: newThreadContext.activeThread ?? undefined,
+      }),
+    });
+    const capableMember =
+      group.memberProjects.find(
+        (member) =>
+          serverConfigs.get(member.environmentId)?.environment.capabilities.projectOrchestration ===
+          true,
+      ) ?? null;
+    const targetProject =
+      entry?.targetProject &&
+      serverConfigs.get(entry.targetProject.environmentId)?.environment.capabilities
+        .projectOrchestration === true
+        ? entry.targetProject
+        : (capableMember ?? entry?.targetProject ?? group);
+    const supportsOrchestration =
+      !group.isScratch &&
+      serverConfigs.get(targetProject.environmentId)?.environment.capabilities
+        .projectOrchestration === true;
+    return {
+      targetProject,
+      existingOrchestrator,
+      supportsOrchestration,
+    };
+  };
 
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
@@ -2877,8 +2907,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) ?? null;
         const threadProject =
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
-        const existingProjectOrchestrator = getProjectOrchestratorThread(
-          listedThreads,
+        const existingProjectOrchestrator = getProjectOrchestratorFromIndex(
+          orchestratorIndex,
           threadProject,
         );
         const supportsProjectOrchestration =
@@ -3885,13 +3915,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       if (projectFolders !== null && item.marker === "active-placeholder") {
                         for (const folder of projectFolders) {
                           const folderRowId = sidebarFolderRowId(folder.group.projectKey);
-                          const { targetProject, existingOrchestrator, supportsOrchestration } =
-                            resolveGroupOrchestratorTarget(folder.group);
-                          const showPinnedOrchestratorRow =
-                            !folder.collapsed &&
-                            !folder.hasOrchestratorInFolder &&
-                            !folder.group.isScratch &&
-                            (supportsOrchestration || existingOrchestrator !== null);
                           items.push(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
@@ -3903,26 +3926,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );
-                          if (showPinnedOrchestratorRow) {
-                            const existingOrchestratorKey =
-                              existingOrchestrator !== null
-                                ? threadShellKey(existingOrchestrator)
-                                : null;
-                            items.push(
-                              <SidebarProjectOrchestratorRow
-                                key={`project-orchestrator:${folder.group.projectKey}`}
-                                group={folder.group}
-                                navigationParent={folderRowId}
-                                isActive={
-                                  existingOrchestratorKey !== null &&
-                                  routeRowThreadKey === existingOrchestratorKey &&
-                                  !threadByKey.has(existingOrchestratorKey)
-                                }
-                                hasExistingOrchestrator={existingOrchestrator !== null}
-                                targetEnvironmentId={targetProject.environmentId}
-                                onOpen={openProjectOrchestrator}
-                              />,
-                            );
+                          if (
+                            !folder.collapsed &&
+                            !folder.hasOrchestratorInFolder &&
+                            !folder.group.isScratch
+                          ) {
+                            const { targetProject, existingOrchestrator, supportsOrchestration } =
+                              resolveGroupOrchestratorTarget(folder.group, folder.orchestrator);
+                            if (supportsOrchestration || existingOrchestrator !== null) {
+                              const existingOrchestratorKey =
+                                existingOrchestrator !== null
+                                  ? threadShellKey(existingOrchestrator)
+                                  : null;
+                              items.push(
+                                <SidebarProjectOrchestratorRow
+                                  key={`project-orchestrator:${folder.group.projectKey}`}
+                                  group={folder.group}
+                                  navigationParent={folderRowId}
+                                  isActive={
+                                    existingOrchestratorKey !== null &&
+                                    routeRowThreadKey === existingOrchestratorKey &&
+                                    !threadByKey.has(existingOrchestratorKey)
+                                  }
+                                  hasExistingOrchestrator={existingOrchestrator !== null}
+                                  targetEnvironmentId={targetProject.environmentId}
+                                  onOpen={openProjectOrchestrator}
+                                />,
+                              );
+                            }
                           }
                           for (const thread of folder.threads) {
                             items.push(renderThreadRow(thread, "active", folderRowId));

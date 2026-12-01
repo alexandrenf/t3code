@@ -1466,11 +1466,11 @@ export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrato
     readonly projectService: Pick<ProjectService.ProjectService["Service"], "getById" | "update">;
     readonly threadManagement: Pick<
       ThreadManagementService.ThreadManagementService["Service"],
-      "getThreadShell" | "getShellSnapshot" | "dispatch" | "stopDelegatedTasks"
+      "dispatch" | "stopDelegatedTasks"
     >;
     readonly orchestrationEngine: Pick<
       Orchestrator.OrchestratorV2["Service"],
-      "listManagedWorkers"
+      "listProjectOrchestratorThreads"
     >;
     readonly providerRegistry: Pick<ProviderRegistry.ProviderRegistry["Service"], "getProviders">;
     readonly threadLaunch: Pick<ThreadLaunchService.ThreadLaunchService["Service"], "launch">;
@@ -1489,64 +1489,54 @@ export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrato
         }
         const project = maybeProject.value;
         const existingId = project.orchestratorThreadId ?? null;
-        const existingShell =
+        const initialThreads =
           existingId === null
-            ? null
-            : yield* deps.threadManagement
-                .getThreadShell(existingId)
-                .pipe(Effect.catchCause(() => Effect.succeed(null)));
+            ? undefined
+            : yield* deps.orchestrationEngine.listProjectOrchestratorThreads(project.id);
+        const existingEntry =
+          existingId === null || initialThreads === undefined
+            ? undefined
+            : initialThreads.find((thread) => thread.threadId === existingId);
         const existingIsActiveOrchestrator =
-          existingShell !== null &&
-          existingShell.deletedAt === null &&
-          existingShell.archivedAt === null &&
-          existingShell.projectId === project.id &&
-          existingShell.role === "orchestrator";
+          existingEntry !== undefined &&
+          existingEntry.archivedAt === null &&
+          existingEntry.role === "orchestrator";
 
         const reconcileProjectOrchestrator = Effect.fn("ws.reconcileProjectOrchestrator")(
-          function* (targetId: ThreadId, commandSuffix?: string) {
-            const snapshot = yield* deps.threadManagement.getShellSnapshot({
-              projectId: project.id,
-            });
-            const workersToRebind = new Map<ThreadId, true>();
-            for (const thread of [...snapshot.threads, ...snapshot.archivedThreads]) {
+          function* (
+            targetId: ThreadId,
+            commandSuffix?: string,
+            preloadedThreads?: Effect.Success<
+              ReturnType<Orchestrator.OrchestratorV2["Service"]["listProjectOrchestratorThreads"]>
+            >,
+          ) {
+            const threads =
+              preloadedThreads ??
+              (yield* deps.orchestrationEngine.listProjectOrchestratorThreads(project.id));
+            const workersToRebind: Array<ThreadId> = [];
+            const supersededOrchestrators: Array<ThreadId> = [];
+            for (const thread of threads) {
               if (
-                thread.deletedAt === null &&
-                thread.projectId === project.id &&
                 thread.role !== "orchestrator" &&
-                thread.managedByThreadId != null &&
+                thread.managedByThreadId !== null &&
                 thread.managedByThreadId !== targetId
               ) {
-                workersToRebind.set(thread.id, true);
+                workersToRebind.push(thread.threadId);
+              } else if (
+                thread.role === "orchestrator" &&
+                thread.threadId !== targetId &&
+                thread.archivedAt === null
+              ) {
+                supersededOrchestrators.push(thread.threadId);
               }
             }
-            if (existingId !== null && existingId !== targetId) {
-              const previousWorkers = yield* deps.orchestrationEngine.listManagedWorkers(
-                existingId,
-                { includeArchived: true },
-              );
-              for (const worker of previousWorkers) {
-                if (worker.projectId === project.id && worker.deletedAt === null) {
-                  workersToRebind.set(worker.id, true);
-                }
-              }
-            }
-            const supersededOrchestrators = snapshot.threads
-              .filter(
-                (thread) =>
-                  thread.id !== targetId &&
-                  thread.projectId === project.id &&
-                  thread.role === "orchestrator" &&
-                  thread.deletedAt === null &&
-                  thread.archivedAt === null,
-              )
-              .map((thread) => thread.id);
 
-            if (workersToRebind.size === 0 && supersededOrchestrators.length === 0) {
+            if (workersToRebind.length === 0 && supersededOrchestrators.length === 0) {
               return;
             }
             const suffix = commandSuffix ?? (yield* deps.random.uuidV4());
 
-            for (const workerId of workersToRebind.keys()) {
+            for (const workerId of workersToRebind) {
               yield* deps.threadManagement
                 .dispatch({
                   type: "thread.metadata.update",
@@ -1640,7 +1630,7 @@ export const ensureProjectOrchestrator = Effect.fn("ws.projectsEnsureOrchestrato
         );
 
         if (existingId !== null && input.freshSession !== true && existingIsActiveOrchestrator) {
-          yield* reconcileProjectOrchestrator(existingId);
+          yield* reconcileProjectOrchestrator(existingId, undefined, initialThreads);
           return { projectId: project.id, threadId: existingId, created: false };
         }
 

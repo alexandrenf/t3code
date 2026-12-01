@@ -114,6 +114,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { workerBindingRejectionReason } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -3614,6 +3615,8 @@ const make = Effect.gen(function* () {
               ),
             )
           : null;
+      const managedByCurrentThread = input.managedByCurrentThread === true;
+      const excludeMuted = input.includeMuted === false;
       const candidates = projectThreads
         .filter((thread) => mayBeLiveIds === null || mayBeLiveIds.has(thread.id))
         .filter(
@@ -3629,7 +3632,11 @@ const make = Effect.gen(function* () {
           (thread) =>
             input.snoozed !== true ||
             (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs),
-        );
+        )
+        .filter(
+          (thread) => !managedByCurrentThread || thread.managedByThreadId === parent?.thread.id,
+        )
+        .filter((thread) => !excludeMuted || thread.orchestratorMuted !== true);
       // Shells are the costly part, so build them only for the threads the page needs.
       const shellsOf = (threads: ReadonlyArray<{ readonly id: ThreadId }>) =>
         threads.length === 0
@@ -3645,29 +3652,18 @@ const make = Effect.gen(function* () {
               );
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
-      const managedByCurrentThread = input.managedByCurrentThread === true;
-      const excludeMuted = input.includeMuted === false;
       let page: ReadonlyArray<OrchestrationV2ThreadShell>;
       let total: number;
-      if (
-        statuses === null &&
-        input.snoozed === undefined &&
-        !managedByCurrentThread &&
-        !excludeMuted
-      ) {
+      if (statuses === null && input.snoozed === undefined) {
         total = candidates.length;
         page = yield* shellsOf(candidates.slice(cursor, cursor + limit));
       } else {
-        // Status, snooze, and orchestrator management state are derived from the shell.
+        // Status and snooze state are derived from the shell.
         const filtered = (yield* shellsOf(candidates))
           .filter((thread) => statuses === null || statuses.has(listedThreadStatus(thread)))
           .filter(
             (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
-          )
-          .filter(
-            (thread) => !managedByCurrentThread || thread.managedByThreadId === parent?.thread.id,
-          )
-          .filter((thread) => !excludeMuted || thread.orchestratorMuted !== true);
+          );
         total = filtered.length;
         page = filtered.slice(cursor, cursor + limit);
       }
@@ -4084,30 +4080,18 @@ const make = Effect.gen(function* () {
             "Pass orchestratorThreadId: this MCP client is not running inside a T3 thread.",
           );
         }
-        if (orchestratorThreadId === input.threadId) {
-          return yield* failure("invalid_request", "A thread cannot manage itself.");
-        }
-        if (target.archivedAt !== null) {
-          return yield* failure(
-            "invalid_request",
-            `Thread ${target.id} is archived and cannot be attached as a worker.`,
-          );
-        }
-        const blockedKind =
-          target.delegatedFrom !== undefined
-            ? "delegated"
-            : target.workflowRun !== undefined || target.lineage.workflowStep === true
-              ? "workflow"
-              : target.lineage.relationshipToParent === "subagent"
-                ? "subagent"
-                : target.lineage.sideChat === true
-                  ? "side chat"
-                  : undefined;
-        if (blockedKind !== undefined) {
-          return yield* failure(
-            "invalid_request",
-            `Thread ${target.id} is a ${blockedKind} thread and cannot be attached as a managed worker.`,
-          );
+        const preCheck = workerBindingRejectionReason({
+          threadId: target.id,
+          projectId: target.projectId,
+          role: target.role,
+          archivedAt: target.archivedAt,
+          lineage: target.lineage,
+          delegatedFrom: target.delegatedFrom,
+          workflowRun: target.workflowRun,
+          managedByThreadId: orchestratorThreadId,
+        });
+        if (preCheck !== null) {
+          return yield* failure("invalid_request", preCheck);
         }
         const orchestrator = yield* threadManagement
           .getThreadShell(orchestratorThreadId)
@@ -4130,23 +4114,19 @@ const make = Effect.gen(function* () {
         if (orchestrator.id !== parent?.thread.id) {
           yield* assertTargetWithinLimits(limits, orchestrator);
         }
-        if (orchestrator.archivedAt !== null) {
-          return yield* failure(
-            "invalid_request",
-            `Orchestrator thread ${orchestrator.id} is archived and cannot manage workers.`,
-          );
-        }
-        if (orchestrator.role !== "orchestrator") {
-          return yield* failure(
-            "invalid_request",
-            `Thread ${orchestrator.id} is not a Project Orchestrator thread.`,
-          );
-        }
-        if (orchestrator.projectId !== target.projectId) {
-          return yield* failure(
-            "invalid_request",
-            "Worker and orchestrator threads must belong to the same project.",
-          );
+        const managerCheck = workerBindingRejectionReason({
+          threadId: target.id,
+          projectId: target.projectId,
+          role: target.role,
+          archivedAt: target.archivedAt,
+          lineage: target.lineage,
+          delegatedFrom: target.delegatedFrom,
+          workflowRun: target.workflowRun,
+          managedByThreadId: orchestratorThreadId,
+          manager: orchestrator,
+        });
+        if (managerCheck !== null) {
+          return yield* failure("invalid_request", managerCheck);
         }
       }
       const key = yield* requestKey(input.clientRequestId);

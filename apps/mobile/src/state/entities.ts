@@ -240,6 +240,12 @@ export function useSideChats(ref: ScopedThreadRef) {
   return useAtomValue(environmentThreadShells.sideChatsAtom(ref));
 }
 
+export function useOrchestratorWorkers(
+  ref: ScopedThreadRef | null | undefined,
+): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(environmentThreadShells.managedWorkersAtom(ref));
+}
+
 const NO_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
 
 /** `linked` names the machines `environmentId` links to, whose threads open read-only. */

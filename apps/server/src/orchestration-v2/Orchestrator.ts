@@ -198,6 +198,7 @@ import {
   type OlderSettledThreadsListing,
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,
+  type ProjectOrchestratorThreadEntry,
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
@@ -533,6 +534,9 @@ export interface OrchestratorV2Shape {
     orchestratorThreadId: ThreadId,
     options?: { readonly includeArchived?: boolean },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread>, OrchestratorV2Error>;
+  readonly listProjectOrchestratorThreads: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<ProjectOrchestratorThreadEntry>, OrchestratorV2Error>;
   readonly countThreads: () => Effect.Effect<number, OrchestratorV2Error>;
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
@@ -584,6 +588,66 @@ export interface OrchestratorV2Shape {
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
 ) {}
+
+export function workerBindingRejectionReason(input: {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly role: OrchestrationV2AppThread["role"];
+  readonly archivedAt?: OrchestrationV2AppThread["archivedAt"];
+  readonly currentlyManagedByThreadId?: ThreadId | null;
+  readonly allowArchivedRolloverRebind?: boolean;
+  readonly lineage?: OrchestrationV2AppThread["lineage"];
+  readonly delegatedFrom?: OrchestrationV2AppThread["delegatedFrom"];
+  readonly workflowRun?: OrchestrationV2AppThread["workflowRun"];
+  readonly managedByThreadId: ThreadId;
+  readonly manager?: Pick<
+    OrchestrationV2AppThread,
+    "id" | "projectId" | "role" | "deletedAt" | "archivedAt"
+  > | null;
+}): string | null {
+  if (input.managedByThreadId === input.threadId) {
+    return `Thread ${input.threadId} cannot be attached to itself.`;
+  }
+  if (input.role === "orchestrator") {
+    return `Orchestrator thread ${input.threadId} cannot be attached as a managed worker.`;
+  }
+  const isRolloverRebind =
+    input.allowArchivedRolloverRebind === true &&
+    input.currentlyManagedByThreadId != null &&
+    input.currentlyManagedByThreadId !== input.managedByThreadId;
+  if (input.archivedAt != null && !isRolloverRebind) {
+    return `Thread ${input.threadId} is archived and cannot be attached as a managed worker.`;
+  }
+  const blockedKind =
+    input.delegatedFrom !== undefined
+      ? "delegated"
+      : input.workflowRun !== undefined || input.lineage?.workflowStep === true
+        ? "workflow"
+        : input.lineage?.relationshipToParent === "subagent"
+          ? "subagent"
+          : input.lineage?.sideChat === true
+            ? "side chat"
+            : undefined;
+  if (blockedKind !== undefined) {
+    return `Thread ${input.threadId} is a ${blockedKind} thread and cannot be attached as a managed worker.`;
+  }
+  if (input.manager !== undefined) {
+    const manager = input.manager;
+    if (manager === null || manager.deletedAt !== null) {
+      return `Thread ${input.managedByThreadId} is not an active orchestrator in project ${input.projectId} and cannot manage ${input.threadId}.`;
+    }
+    if (manager.archivedAt !== null) {
+      return `Orchestrator thread ${manager.id} is archived and cannot manage workers.`;
+    }
+    if (manager.role !== "orchestrator") {
+      return `Thread ${manager.id} is not a Project Orchestrator thread.`;
+    }
+    if (manager.projectId !== input.projectId) {
+      return `Thread ${manager.id} is not an active orchestrator in project ${input.projectId} and cannot manage ${input.threadId}.`;
+    }
+  }
+  return null;
+}
 
 /** Run ordinals can skip values: a queued run moves past newer runs when it starts. */
 function nextRunOrdinal(projection: Pick<OrchestrationV2ThreadProjection, "runs">): number {
@@ -4120,6 +4184,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly threadId: ThreadId;
       readonly projectId: ProjectId;
       readonly role: OrchestrationV2AppThread["role"];
+      readonly archivedAt?: OrchestrationV2AppThread["archivedAt"];
+      readonly currentlyManagedByThreadId?: ThreadId | null;
+      readonly allowArchivedRolloverRebind?: boolean;
       readonly lineage?: OrchestrationV2AppThread["lineage"];
       readonly delegatedFrom?: OrchestrationV2AppThread["delegatedFrom"];
       readonly workflowRun?: OrchestrationV2AppThread["workflowRun"];
@@ -4131,45 +4198,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: input.command.type,
           cause,
         });
-      if (input.managedByThreadId === input.threadId) {
-        return yield* reject(`Thread ${input.threadId} cannot be attached to itself.`);
-      }
-      if (input.role === "orchestrator") {
-        return yield* reject(
-          `Orchestrator thread ${input.threadId} cannot be attached as a managed worker.`,
-        );
-      }
-      if (
-        (input.lineage !== undefined &&
-          (input.lineage.relationshipToParent === "subagent" ||
-            input.lineage.sideChat === true ||
-            input.lineage.workflowStep === true)) ||
-        input.delegatedFrom !== undefined ||
-        input.workflowRun !== undefined
-      ) {
-        return yield* reject(
-          `Subagent, delegated, workflow, or side-chat thread ${input.threadId} cannot be attached as a managed worker.`,
-        );
+      const preCheck = workerBindingRejectionReason(input);
+      if (preCheck !== null) {
+        return yield* reject(preCheck);
       }
       const manager = yield* projectionStore
         .findThread(input.managedByThreadId)
         .pipe(mapDispatchError(input.command));
-      if (
-        manager === null ||
-        manager.deletedAt !== null ||
-        manager.archivedAt !== null ||
-        manager.projectId !== input.projectId ||
-        manager.role !== "orchestrator"
-      ) {
-        return yield* reject(
-          `Thread ${input.managedByThreadId} is not an active orchestrator in project ${input.projectId} and cannot manage ${input.threadId}.`,
-        );
+      const managerCheck = workerBindingRejectionReason({ ...input, manager });
+      if (managerCheck !== null) {
+        return yield* reject(managerCheck);
       }
       const project = yield* projects.get(input.projectId).pipe(mapDispatchError(input.command));
       if (
         Option.isSome(project) &&
         project.value.orchestratorThreadId !== null &&
-        project.value.orchestratorThreadId !== manager.id
+        project.value.orchestratorThreadId !== manager!.id
       ) {
         return yield* reject(
           `Thread ${input.managedByThreadId} is no longer the active orchestrator for project ${input.projectId}.`,
@@ -4717,6 +4761,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: thread.id,
         projectId: thread.projectId,
         role: thread.role,
+        archivedAt: thread.archivedAt,
+        currentlyManagedByThreadId: thread.managedByThreadId ?? null,
+        allowArchivedRolloverRebind: true,
         lineage: thread.lineage,
         delegatedFrom: thread.delegatedFrom,
         workflowRun: thread.workflowRun,
@@ -5412,10 +5459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? command.managedByThreadId === null
                 ? {
                     managedByThreadId: null,
-                    role:
-                      thread.role === "orchestrator"
-                        ? ("orchestrator" as const)
-                        : ("standard" as const),
+                    role: "standard" as const,
                     orchestratorMuted: false,
                   }
                 : {
@@ -17814,6 +17858,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: orchestratorThreadId, cause }),
             ),
           );
+      },
+    ),
+    listProjectOrchestratorThreads: Effect.fn("OrchestratorV2.listProjectOrchestratorThreads")(
+      function (projectId) {
+        return projectionStore
+          .listProjectOrchestratorThreads(projectId)
+          .pipe(Effect.mapError(shellProjectionError));
       },
     ),
     countThreads: Effect.fn("OrchestratorV2.countThreads")(function () {

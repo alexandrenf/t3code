@@ -74,6 +74,7 @@ import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
@@ -361,6 +362,17 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
+    const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+    const loadProjectRecord = (projectId: ProjectStore.ProjectRow["projectId"]) =>
+      Option.isSome(projectStore)
+        ? projectStore.value.get(projectId, { includeDeleted: true }).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : projects.getById(projectId, { includeDeleted: true }).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -509,36 +521,6 @@ export const layer: Layer.Layer<
       };
     };
 
-    const withProjectAppContext = (
-      session: ProviderAdapter.ProviderAdapterV2SessionRuntime,
-      projectAppContext: NonNullable<ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]>,
-    ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
-      if (projectAppContext.length === 0) return session;
-      const mergeAppContext = (
-        existing: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"],
-      ) =>
-        existing === undefined || existing.length === 0
-          ? projectAppContext
-          : [...projectAppContext, ...existing];
-      return {
-        ...session,
-        startTurn: (input) =>
-          session.startTurn({
-            ...input,
-            appContext: mergeAppContext(input.appContext),
-          }),
-        ...(session.resumeTurn === undefined
-          ? {}
-          : {
-              resumeTurn: (input) =>
-                session.resumeTurn!({
-                  ...input,
-                  appContext: mergeAppContext(input.appContext),
-                }),
-            }),
-      };
-    };
-
     const settleRunBeforeStart = Effect.fn("orchestrationV2.providerTurnStart.settleBeforeStart")(
       function* (input: {
         readonly run: OrchestrationV2Run;
@@ -641,6 +623,7 @@ export const layer: Layer.Layer<
         readonly willRetry?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
+      preloadedProject?: Option.Option<Effect.Success<ReturnType<typeof loadProjectRecord>>>,
     ) {
       const { runId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
@@ -2454,20 +2437,17 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const projectRecord = yield* projects
-        .getById(projection.thread.projectId, { includeDeleted: true })
-        .pipe(
-          Effect.map(Option.getOrUndefined),
-          Effect.orElseSucceed(() => undefined),
-        );
+      const projectRecord =
+        preloadedProject !== undefined && Option.isSome(preloadedProject)
+          ? preloadedProject.value
+          : yield* loadProjectRecord(projection.thread.projectId);
       const projectAppContext = RuntimePolicy.buildProjectAppContext({
         thread: projection.thread,
         project: projectRecord,
       });
-      const deliverySession = withProjectAppContext(
-        carriesPendingContext ? makeDeliverySession(session, startWithHandoffs) : session,
-        projectAppContext,
-      );
+      const deliverySession = carriesPendingContext
+        ? makeDeliverySession(session, startWithHandoffs)
+        : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -2528,6 +2508,7 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        ...(projectAppContext.length === 0 ? {} : { projectAppContext }),
       });
     });
 
@@ -2543,16 +2524,18 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
+          const preloadedProject =
+            thread.worktreePath !== null
+              ? Option.none()
+              : Option.some(yield* loadProjectRecord(thread.projectId));
           const cwd =
             thread.worktreePath ??
-            (yield* projects
-              .getById(thread.projectId, { includeDeleted: true })
-              .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+            (Option.isSome(preloadedProject) ? preloadedProject.value?.workspaceRoot : undefined);
           // Settling a turn a restart cut off changes what a start reads, so it starts once more.
-          const startSettled = start(input, captureStartingRun).pipe(
+          const startSettled = start(input, captureStartingRun, preloadedProject).pipe(
             Effect.filterOrElse(
               (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
+              () => start(input, captureStartingRun, preloadedProject),
             ),
             Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
           );

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -17,10 +18,14 @@ import {
 } from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
+  EnvironmentId,
+  ThreadId,
   type RuntimeRequestId,
   type ScopedThreadRef,
   type UserInputAttachments,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
 import { Keyboard, Pressable, ScrollView, View } from "react-native";
@@ -32,13 +37,17 @@ import Animated, {
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText } from "../../components/ui/AppText";
+import {
+  composerAttachmentUploadKey,
+  type ComposerAttachmentUploadState,
+} from "../../lib/composerAttachmentUploadQueue";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   composerAttachmentUploadBlockReason,
   composerAttachmentUploadsAtom,
   composerAttachmentsStillUploading,
 } from "../../state/composer-attachment-uploads";
-import { useProject, useServerConfigs, useThreadShell } from "../../state/entities";
+import { useEnvironmentServerConfig, useProject, useQuietThreadShell } from "../../state/entities";
 import { resolveQuestionImagePreparations } from "../../state/question-attachment-preparation";
 import {
   questionAttachmentDraftKey,
@@ -62,16 +71,96 @@ import { PendingApprovalCard } from "./PendingApprovalCard";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
-const OPEN_WORKER_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
+const OPEN_CHILD_THREAD_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
 
-function OpenWorkerButton(props: { readonly thread: ScopedThreadRef; readonly title: string }) {
+const decodeScopedThreadKey = Schema.decodeUnknownSync(Schema.Tuple([EnvironmentId, ThreadId]));
+
+type ChildQuestionAttachmentSnapshot = {
+  readonly drafts: Readonly<Record<string, ComposerDraft>>;
+  readonly preparationCounts: Readonly<Record<string, number>>;
+  readonly uploadStates: Readonly<Record<string, ComposerAttachmentUploadState>>;
+};
+
+const EMPTY_PREPARATION_COUNTS: Readonly<Record<string, number>> = {};
+const EMPTY_UPLOAD_STATES: Readonly<Record<string, ComposerAttachmentUploadState>> = {};
+
+function sameRecord<T>(a: Readonly<Record<string, T>>, b: Readonly<Record<string, T>>): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+function sameChildQuestionAttachmentSnapshot(
+  a: ChildQuestionAttachmentSnapshot,
+  b: ChildQuestionAttachmentSnapshot,
+): boolean {
+  return (
+    sameRecord(a.drafts, b.drafts) &&
+    sameRecord(a.preparationCounts, b.preparationCounts) &&
+    sameRecord(a.uploadStates, b.uploadStates)
+  );
+}
+
+const childQuestionAttachmentSnapshotAtom = Atom.family((scopeKey: string) => {
+  const [environmentId, threadId] = decodeScopedThreadKey(JSON.parse(scopeKey));
+  const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
+  return Atom.make((get): ChildQuestionAttachmentSnapshot => {
+    const drafts = get(questionAttachmentDraftsAtom(prefix));
+    const allPreparationCounts = get(questionAttachmentPreparationAtom);
+    let preparationCounts: Record<string, number> | null = null;
+    for (const [key, count] of Object.entries(allPreparationCounts)) {
+      if (key.startsWith(prefix) && count > 0) {
+        preparationCounts ??= {};
+        preparationCounts[key] = count;
+      }
+    }
+
+    const uploadKeys = new Set<string>();
+    for (const draft of Object.values(drafts)) {
+      for (const attachment of draft.attachments) {
+        uploadKeys.add(composerAttachmentUploadKey(environmentId, attachment.id));
+      }
+    }
+
+    let uploadStates: Record<string, ComposerAttachmentUploadState> | null = null;
+    if (uploadKeys.size > 0) {
+      const allUploadStates = get(composerAttachmentUploadsAtom);
+      for (const uploadKey of uploadKeys) {
+        const state = allUploadStates[uploadKey];
+        if (state !== undefined) {
+          uploadStates ??= {};
+          uploadStates[uploadKey] = state;
+        }
+      }
+    }
+
+    return {
+      drafts,
+      preparationCounts: preparationCounts ?? EMPTY_PREPARATION_COUNTS,
+      uploadStates: uploadStates ?? EMPTY_UPLOAD_STATES,
+    };
+  }).pipe(Atom.withEquality(sameChildQuestionAttachmentSnapshot));
+});
+
+function OpenChildThreadButton(props: {
+  readonly thread: ScopedThreadRef;
+  readonly title: string;
+}) {
   const gt = useGT();
   const openLinkedThread = useOpenLinkedThread();
+  const childShell = useQuietThreadShell(props.thread);
+  const childKind = sideThreadKindOf(childShell);
+  const accessibilityLabel =
+    childKind === "worker"
+      ? gt("Open worker {title}", { title: props.title })
+      : childKind === "side-chat"
+        ? gt("Open side chat {title}", { title: props.title })
+        : gt("Open subagent {label}", { label: props.title });
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("Open worker {title}", { title: props.title })}
-      hitSlop={OPEN_WORKER_HIT_SLOP}
+      accessibilityLabel={accessibilityLabel}
+      hitSlop={OPEN_CHILD_THREAD_HIT_SLOP}
       onPress={() => {
         Keyboard.dismiss();
         openLinkedThread({
@@ -82,7 +171,13 @@ function OpenWorkerButton(props: { readonly thread: ScopedThreadRef; readonly ti
       className="min-h-9 shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 active:opacity-70"
     >
       <AppText className="text-xs font-t3-medium text-foreground-secondary">
-        <T>Open worker</T>
+        {childKind === "worker" ? (
+          <T>Open worker</T>
+        ) : childKind === "side-chat" ? (
+          <T>Open side chat</T>
+        ) : (
+          <T>Open subagent</T>
+        )}
       </AppText>
       <SymbolView
         name="arrow.up.right"
@@ -108,7 +203,7 @@ function ChildApproval({ entry }: { readonly entry: ChildThreadApproval }) {
             Approval from <Var>{entry.title}</Var>
           </T>
         </AppText>
-        <OpenWorkerButton thread={entry.thread} title={entry.title} />
+        <OpenChildThreadButton thread={entry.thread} title={entry.title} />
       </View>
       <PendingApprovalCard
         canOperateThread={canRespond}
@@ -240,15 +335,17 @@ function ChildUserInput({
   const dismissUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
-  const serverConfigs = useServerConfigs();
-  const attachmentDrafts = useAtomValue(
-    questionAttachmentDraftsAtom(
-      questionAttachmentDraftPrefix(entry.thread.environmentId, entry.thread.threadId),
+  const serverConfig = useEnvironmentServerConfig(entry.thread.environmentId);
+  const {
+    drafts: attachmentDrafts,
+    preparationCounts,
+    uploadStates,
+  } = useAtomValue(
+    childQuestionAttachmentSnapshotAtom(
+      JSON.stringify([entry.thread.environmentId, entry.thread.threadId]),
     ),
   );
-  const preparationCounts = useAtomValue(questionAttachmentPreparationAtom);
-  const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
-  const workerShell = useThreadShell(entry.thread);
+  const workerShell = useQuietThreadShell(entry.thread);
   const workerProject = useProject(
     workerShell
       ? { environmentId: workerShell.environmentId, projectId: workerShell.projectId }
@@ -274,7 +371,7 @@ function ChildUserInput({
       const uploadInput = {
         environmentId: entry.thread.environmentId,
         attachments,
-        serverConfig: serverConfigs.get(entry.thread.environmentId) ?? null,
+        serverConfig,
         states: uploadStates,
       };
       return [
@@ -283,8 +380,7 @@ function ChildUserInput({
           ...answerDrafts[question.id],
           attachmentCount: attachments.length,
           attachmentsBlocked:
-            (attachments.length > 0 &&
-              serverConfigs.get(entry.thread.environmentId) === undefined) ||
+            (attachments.length > 0 && serverConfig === null) ||
             (preparationCounts[key] ?? 0) > 0 ||
             composerAttachmentsStillUploading(uploadInput) ||
             composerAttachmentUploadBlockReason({
@@ -412,7 +508,7 @@ function ChildUserInput({
             Question from <Var>{entry.title}</Var>
           </T>
         </AppText>
-        <OpenWorkerButton thread={entry.thread} title={entry.title} />
+        <OpenChildThreadButton thread={entry.thread} title={entry.title} />
       </View>
       <PendingUserInputCard
         inline

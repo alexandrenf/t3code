@@ -453,32 +453,30 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const threadShell = yield* projections
-            .getThreadShell(input.threadId)
+          const thread = yield* projections
+            .findThread(input.threadId)
             .pipe(Effect.orElseSucceed(() => null));
           const projectRecord =
-            threadShell === null
+            thread === null
               ? undefined
-              : Option.isSome(projectService)
-                ? yield* projectService.value
-                    .getById(threadShell.projectId, { includeDeleted: true })
-                    .pipe(
-                      Effect.map(Option.getOrUndefined),
-                      Effect.orElseSucceed(() => undefined),
-                    )
-                : Option.isSome(projectStore)
-                  ? yield* projectStore.value
-                      .get(threadShell.projectId, { includeDeleted: true })
+              : Option.isSome(projectStore)
+                ? yield* projectStore.value.get(thread.projectId, { includeDeleted: true }).pipe(
+                    Effect.map(Option.getOrUndefined),
+                    Effect.orElseSucceed(() => undefined),
+                  )
+                : Option.isSome(projectService)
+                  ? yield* projectService.value
+                      .getById(thread.projectId, { includeDeleted: true })
                       .pipe(
                         Effect.map(Option.getOrUndefined),
                         Effect.orElseSucceed(() => undefined),
                       )
                   : undefined;
           const projectAppContext =
-            threadShell === null
+            thread === null
               ? []
               : RuntimePolicy.buildProjectAppContext({
-                  thread: threadShell,
+                  thread,
                   project: projectRecord,
                 });
           const mcpAppContext = yield* McpAppModelContext.forProvider(

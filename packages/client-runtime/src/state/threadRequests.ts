@@ -624,75 +624,50 @@ export interface ChildThreadApproval {
   readonly approval: ThreadPendingApproval;
 }
 
-export function createChildThreadApprovalsAtom(input: {
-  readonly childThreadInputsAtom: (
-    ref: ScopedThreadRef,
-  ) => Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
-  readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
-}) {
-  const family = Atom.family((key: string) => {
-    let previous: ReadonlyArray<ChildThreadApproval> = [];
-    return Atom.make((get) => {
-      const next = get(input.childThreadInputsAtom(parseThreadKey(key))).flatMap((child) => {
-        if (!child.hasPendingApprovals) return [];
-        const thread = { environmentId: child.environmentId, threadId: child.id };
-        // Only children asking for approval need a detail subscription.
-        return (get(input.pendingRequestsAtom(thread))?.approvals ?? []).map((approval) => ({
-          thread,
-          title: child.title,
-          approval,
-        }));
-      });
-      if (
-        next.length === previous.length &&
-        next.every((entry, index) => {
-          const old = previous[index]!;
-          return (
-            old.approval === entry.approval &&
-            old.title === entry.title &&
-            threadKey(old.thread) === threadKey(entry.thread)
-          );
-        })
-      )
-        return previous;
-      previous = next;
-      return next;
-    });
-  });
-  const empty = Atom.make<ReadonlyArray<ChildThreadApproval>>([]);
-  return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
-}
-
 export interface ChildThreadUserInput {
   readonly thread: ScopedThreadRef;
   readonly title: string;
   readonly userInput: ThreadPendingUserInput;
 }
 
-export function createChildThreadUserInputsAtom(input: {
+interface ChildThreadRequestAtomInput {
   readonly childThreadInputsAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
-}) {
+}
+
+function createChildThreadRequestEntriesAtom<
+  TRequest,
+  TEntry extends { readonly thread: ScopedThreadRef; readonly title: string },
+>(
+  input: ChildThreadRequestAtomInput,
+  options: {
+    readonly hasPending: (child: EnvironmentThreadShell) => boolean;
+    readonly selectRequests: (
+      pending: PendingThreadRequests | null,
+    ) => ReadonlyArray<TRequest> | undefined;
+    readonly makeEntry: (thread: ScopedThreadRef, title: string, request: TRequest) => TEntry;
+    readonly selectRequest: (entry: TEntry) => TRequest;
+  },
+) {
   const family = Atom.family((key: string) => {
-    let previous: ReadonlyArray<ChildThreadUserInput> = [];
+    let previous: ReadonlyArray<TEntry> = [];
     return Atom.make((get) => {
       const next = get(input.childThreadInputsAtom(parseThreadKey(key))).flatMap((child) => {
-        if (!child.hasPendingUserInput) return [];
+        if (!options.hasPending(child)) return [];
         const thread = { environmentId: child.environmentId, threadId: child.id };
-        return (get(input.pendingRequestsAtom(thread))?.userInputs ?? []).map((userInput) => ({
-          thread,
-          title: child.title,
-          userInput,
-        }));
+        // Only children with a matching pending request need a detail subscription.
+        return (options.selectRequests(get(input.pendingRequestsAtom(thread))) ?? []).map(
+          (request) => options.makeEntry(thread, child.title, request),
+        );
       });
       if (
         next.length === previous.length &&
         next.every((entry, index) => {
           const old = previous[index]!;
           return (
-            old.userInput === entry.userInput &&
+            options.selectRequest(old) === options.selectRequest(entry) &&
             old.title === entry.title &&
             threadKey(old.thread) === threadKey(entry.thread)
           );
@@ -703,6 +678,24 @@ export function createChildThreadUserInputsAtom(input: {
       return next;
     });
   });
-  const empty = Atom.make<ReadonlyArray<ChildThreadUserInput>>([]);
+  const empty = Atom.make<ReadonlyArray<TEntry>>([]);
   return (ref: ScopedThreadRef | null) => (ref === null ? empty : family(threadKey(ref)));
+}
+
+export function createChildThreadApprovalsAtom(input: ChildThreadRequestAtomInput) {
+  return createChildThreadRequestEntriesAtom<ThreadPendingApproval, ChildThreadApproval>(input, {
+    hasPending: (child) => child.hasPendingApprovals,
+    selectRequests: (pending) => pending?.approvals,
+    makeEntry: (thread, title, approval) => ({ thread, title, approval }),
+    selectRequest: (entry) => entry.approval,
+  });
+}
+
+export function createChildThreadUserInputsAtom(input: ChildThreadRequestAtomInput) {
+  return createChildThreadRequestEntriesAtom<ThreadPendingUserInput, ChildThreadUserInput>(input, {
+    hasPending: (child) => child.hasPendingUserInput,
+    selectRequests: (pending) => pending?.userInputs,
+    makeEntry: (thread, title, userInput) => ({ thread, title, userInput }),
+    selectRequest: (entry) => entry.userInput,
+  });
 }

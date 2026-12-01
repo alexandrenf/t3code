@@ -179,6 +179,13 @@ export function useChildThreadInputs(ref: ScopedThreadRef | null) {
   );
 }
 
+/** Active managed workers for an orchestrator thread, held through streaming ticks. */
+export function useOrchestratorWorkers(
+  orchestratorRef: ScopedThreadRef | null | undefined,
+): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(environmentThreadShells.managedWorkersAtom(orchestratorRef));
+}
+
 export function useThreadProjection(ref: ScopedThreadRef | null): EnvironmentThread | null {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.threadAtom(ref),
@@ -389,6 +396,13 @@ export function readEnvironmentSupportsAutoSettleOptOut(environmentId: Environme
   return (
     appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
       .threadAutoSettleOptOut === true
+  );
+}
+
+export function readEnvironmentSupportsProjectOrchestration(environmentId: EnvironmentId): boolean {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .projectOrchestration === true
   );
 }
 

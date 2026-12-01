@@ -58,6 +58,62 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("120_ProjectOrchestra
         WHERE orchestrator_thread_id = 'orch-1' AND worker_thread_id = 'worker-1'
       `;
         assert.deepEqual(ledgerRows, [{ consecutive_auto_turns: 2 }]);
+
+        // Verify partial index covers listManagedWorkers (active & includeArchived) and listActiveManagedWorkers.
+        const activeWorkersPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT payload_json
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND archived_at IS NULL
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.managedByThreadId') IS NOT NULL
+            AND json_extract(payload_json, '$.managedByThreadId') = 'orch-1'
+          ORDER BY updated_at DESC, thread_id ASC
+        `;
+        assert.isTrue(
+          activeWorkersPlan.some((row) =>
+            row.detail.includes("USING INDEX orchestration_v2_projection_threads_managed_by_idx"),
+          ),
+          `Expected managed_by_idx for includeArchived=false, got: ${JSON.stringify(activeWorkersPlan)}`,
+        );
+
+        const includeArchivedPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT payload_json
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.managedByThreadId') IS NOT NULL
+            AND json_extract(payload_json, '$.managedByThreadId') = 'orch-1'
+          ORDER BY updated_at DESC, thread_id ASC
+        `;
+        assert.isTrue(
+          includeArchivedPlan.some((row) =>
+            row.detail.includes("USING INDEX orchestration_v2_projection_threads_managed_by_idx"),
+          ),
+          `Expected managed_by_idx for includeArchived=true, got: ${JSON.stringify(includeArchivedPlan)}`,
+        );
+
+        const allActiveManagedPlan = yield* sql<{ readonly detail: string }>`
+          EXPLAIN QUERY PLAN
+          SELECT payload_json
+          FROM orchestration_v2_projection_threads
+            INDEXED BY orchestration_v2_projection_threads_managed_by_idx
+          WHERE deleted_at IS NULL
+            AND archived_at IS NULL
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.managedByThreadId') IS NOT NULL
+            AND COALESCE(json_extract(payload_json, '$.role'), 'standard') != 'orchestrator'
+            AND COALESCE(json_extract(payload_json, '$.orchestratorMuted'), 0) != 1
+          ORDER BY updated_at ASC, thread_id ASC
+        `;
+        assert.isTrue(
+          allActiveManagedPlan.some((row) =>
+            row.detail.includes("USING INDEX orchestration_v2_projection_threads_managed_by_idx"),
+          ),
+          `Expected managed_by_idx for listActiveManagedWorkers, got: ${JSON.stringify(allActiveManagedPlan)}`,
+        );
       }),
   );
 });

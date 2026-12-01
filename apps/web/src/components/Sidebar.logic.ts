@@ -1090,6 +1090,8 @@ export function resolveSidebarFolderDot(
   return null;
 }
 
+export const EMPTY_NESTED_WORKER_KEYS: ReadonlySet<string> = new Set<string>();
+
 /**
  * Arranges threads inside a project folder so its primary orchestrator (if present) stays pinned at
  * the top, followed immediately by its managed workers, and any other active orchestrators in the
@@ -1102,7 +1104,7 @@ export function orderProjectFolderThreads<
   readonly orchestratorThreadId?: ThreadId | null | undefined;
   readonly orchestratorEnvironmentId?: EnvironmentId | null | undefined;
 }): {
-  readonly threads: TThread[];
+  readonly threads: readonly TThread[];
   readonly orchestrator: TThread | null;
   readonly nestedWorkerKeys: ReadonlySet<string>;
 } {
@@ -1119,23 +1121,24 @@ export function orderProjectFolderThreads<
         ) ?? null)
       : (input.threads.find((thread) => isOrchestratorThread(thread)) ?? null);
 
-  const orchestratorKeys = new Set<string>();
+  let orchestratorKeys: Set<string> | null = null;
   if (orchestrator !== null) {
-    orchestratorKeys.add(
+    orchestratorKeys = new Set([
       scopedThreadKey(scopeThreadRef(orchestrator.environmentId, orchestrator.id)),
-    );
+    ]);
   }
   for (const thread of input.threads) {
     if (isOrchestratorThread(thread)) {
+      orchestratorKeys ??= new Set();
       orchestratorKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
     }
   }
 
-  if (orchestratorKeys.size === 0) {
+  if (orchestratorKeys === null) {
     return {
-      threads: [...input.threads],
+      threads: input.threads,
       orchestrator: null,
-      nestedWorkerKeys: new Set<string>(),
+      nestedWorkerKeys: EMPTY_NESTED_WORKER_KEYS,
     };
   }
 
@@ -1180,7 +1183,7 @@ export function orderProjectFolderThreads<
   return {
     threads: ordered,
     orchestrator,
-    nestedWorkerKeys,
+    nestedWorkerKeys: nestedWorkerKeys.size === 0 ? EMPTY_NESTED_WORKER_KEYS : nestedWorkerKeys,
   };
 }
 
@@ -1193,17 +1196,18 @@ export function orderThreadsWithOrchestrators<
 >(
   threads: readonly TThread[],
 ): {
-  readonly threads: TThread[];
+  readonly threads: readonly TThread[];
   readonly nestedWorkerKeys: ReadonlySet<string>;
 } {
-  const orchestratorKeys = new Set<string>();
+  let orchestratorKeys: Set<string> | null = null;
   for (const thread of threads) {
     if (isOrchestratorThread(thread)) {
+      orchestratorKeys ??= new Set();
       orchestratorKeys.add(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
     }
   }
-  if (orchestratorKeys.size === 0) {
-    return { threads: [...threads], nestedWorkerKeys: new Set<string>() };
+  if (orchestratorKeys === null) {
+    return { threads, nestedWorkerKeys: EMPTY_NESTED_WORKER_KEYS };
   }
 
   const workersByOrchestratorKey = new Map<string, TThread[]>();
@@ -1227,7 +1231,10 @@ export function orderThreadsWithOrchestrators<
     if (workers) ordered.push(...workers);
   }
 
-  return { threads: ordered, nestedWorkerKeys };
+  return {
+    threads: ordered,
+    nestedWorkerKeys: nestedWorkerKeys.size === 0 ? EMPTY_NESTED_WORKER_KEYS : nestedWorkerKeys,
+  };
 }
 
 /**

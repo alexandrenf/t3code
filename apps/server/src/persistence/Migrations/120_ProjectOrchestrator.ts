@@ -29,9 +29,11 @@ export default Effect.gen(function* () {
 
   yield* sql`
     CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_managed_by_idx
-    ON orchestration_v2_projection_threads(json_extract(payload_json, '$.managedByThreadId'))
+    ON orchestration_v2_projection_threads(
+      json_extract(payload_json, '$.managedByThreadId'),
+      archived_at
+    )
     WHERE deleted_at IS NULL
-      AND archived_at IS NULL
       AND json_valid(payload_json)
       AND json_extract(payload_json, '$.managedByThreadId') IS NOT NULL
   `;

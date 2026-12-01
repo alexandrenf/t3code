@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -10,19 +9,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
-import { useRightPanelStore } from "../../rightPanelStore";
-import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { buildThreadRouteParams } from "../../threadRoutes";
-import { Button } from "../ui/button";
 import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
+import { OpenChildThreadButton } from "./OpenChildThreadButton";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 
 function ChildApproval({
@@ -34,25 +28,11 @@ function ChildApproval({
 }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
-  const childShell = useQuietThreadShell(entry.thread);
-  const childKind = sideThreadKindOf(childShell);
-  const navigate = useNavigate();
   const gt = useGT();
   const messages = useMessages();
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
-
-  const handleOpenChild = () => {
-    if (parentRef !== null && parentRef.environmentId === entry.thread.environmentId) {
-      useRightPanelStore.getState().openThread(parentRef, entry.thread.threadId);
-      return;
-    }
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(entry.thread),
-    });
-  };
 
   return (
     <section
@@ -65,16 +45,7 @@ function ChildApproval({
             Approval needed from <Var>{entry.title}</Var>
           </T>
         </p>
-        <Button type="button" size="xs" variant="ghost" onClick={handleOpenChild}>
-          <ExternalLinkIcon aria-hidden />
-          {childKind === "worker" ? (
-            <T>Open worker</T>
-          ) : childKind === "side-chat" ? (
-            <T>Open side chat</T>
-          ) : (
-            <T>Open subagent</T>
-          )}
-        </Button>
+        <OpenChildThreadButton childRef={entry.thread} parentRef={parentRef} />
       </div>
       {approval.pushHooks ? (
         <>

@@ -23,6 +23,7 @@ import { useEffect, useState } from "react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useWorkerOrchestratorActions } from "../../hooks/useWorkerOrchestratorActions";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { readLocalApi } from "../../localApi";
@@ -105,12 +106,20 @@ export default function SideThreadPane(props: {
   const navigate = useNavigate();
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
-  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
-    reportFailure: false,
-  });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
   const [deleting, setDeleting] = useState(false);
-  const [updatingWorker, setUpdatingWorker] = useState(false);
+  const {
+    updating: updatingWorker,
+    toggleMuted: toggleWorkerMuted,
+    detach: detachWorker,
+  } = useWorkerOrchestratorActions({
+    environmentId: parentRef.environmentId,
+    threadId,
+    isWorker,
+    isMuted: isWorkerMuted,
+    canOperate,
+    onDetached: props.onClose,
+  });
   // Closing an unused side chat deletes it, which would leave the link unreadable.
   const canAddToChat = shell !== null && shell.latestUserMessageAt !== null;
   const addToChat = () => {
@@ -153,49 +162,6 @@ export default function SideThreadPane(props: {
       toastManager.add({
         type: "error",
         title: gt("Could not delete the side chat"),
-        ...(error instanceof Error ? { description: error.message } : {}),
-      });
-    }
-  };
-
-  const toggleWorkerMuted = async () => {
-    if (!canOperate || !isWorker || updatingWorker) return;
-    setUpdatingWorker(true);
-    const nextMuted = !isWorkerMuted;
-    const result = await updateThreadMetadata({
-      environmentId: parentRef.environmentId,
-      input: { threadId, orchestratorMuted: nextMuted },
-    });
-    setUpdatingWorker(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: nextMuted
-          ? gt("Failed to mute orchestrator updates")
-          : gt("Failed to unmute orchestrator updates"),
-        ...(error instanceof Error ? { description: error.message } : {}),
-      });
-    }
-  };
-
-  const detachWorker = async () => {
-    if (!canOperate || !isWorker || updatingWorker) return;
-    setUpdatingWorker(true);
-    const result = await updateThreadMetadata({
-      environmentId: parentRef.environmentId,
-      input: { threadId, managedByThreadId: null },
-    });
-    setUpdatingWorker(false);
-    if (result._tag === "Success") {
-      props.onClose();
-      return;
-    }
-    if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt("Failed to detach from Orchestrator"),
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }

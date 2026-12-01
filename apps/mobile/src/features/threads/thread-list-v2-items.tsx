@@ -235,6 +235,8 @@ const LEGACY_MENU_ACTIONS: MenuAction[] = [
   },
 ];
 
+const EMPTY_MENU_ACTIONS: MenuAction[] = [];
+
 function ThreadListV2Section(props: {
   readonly label: string;
   readonly pane?: "screen" | "sidebar";
@@ -764,12 +766,17 @@ export const ThreadListV2OrchestratorInitRow = memo(
       props.project.environmentId,
       AuthOrchestrationOperateScope,
     );
-    const [busy, setBusy] = useState(false);
+    const projectKey = `${props.project.environmentId}:${props.project.id}`;
+    const [busyProjectKey, setBusyProjectKey] = useState<string | null>(null);
+    const busy = busyProjectKey === projectKey;
 
     const handlePress = () => {
       if (busy || !canOperate) return;
-      setBusy(true);
-      void props.onEnsureOrchestrator(props.project).finally(() => setBusy(false));
+      const targetKey = projectKey;
+      setBusyProjectKey(targetKey);
+      void props
+        .onEnsureOrchestrator(props.project)
+        .finally(() => setBusyProjectKey((current) => (current === targetKey ? null : current)));
     };
 
     const inner = (
@@ -1253,28 +1260,34 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       isRegeneratingTitle,
     ],
   );
-  const orchestratorMenuItems = useMemo<MenuAction[]>(
-    () =>
-      onAttachToOrchestrator || onDetachFromOrchestrator || onSetOrchestratorMuted
-        ? buildOrchestratorThreadMenuActions(
-            {
-              thread,
-              projectOrchestrationSupported: props.projectOrchestrationSupported === true,
-              isScratchProject: props.project?.isScratch === true,
-            },
-            m,
-          )
-        : [],
-    [
+  const orchestratorMenuItems = useMemo<MenuAction[]>(() => {
+    if (!onAttachToOrchestrator && !onDetachFromOrchestrator && !onSetOrchestratorMuted) {
+      return EMPTY_MENU_ACTIONS;
+    }
+    const actions = buildOrchestratorThreadMenuActions(
+      {
+        thread: {
+          role: thread.role,
+          managedByThreadId: thread.managedByThreadId,
+          orchestratorMuted: thread.orchestratorMuted,
+        },
+        projectOrchestrationSupported: props.projectOrchestrationSupported === true,
+        isScratchProject: props.project?.isScratch === true,
+      },
       m,
-      onAttachToOrchestrator,
-      onDetachFromOrchestrator,
-      onSetOrchestratorMuted,
-      props.project?.isScratch,
-      props.projectOrchestrationSupported,
-      thread,
-    ],
-  );
+    );
+    return actions.length === 0 ? EMPTY_MENU_ACTIONS : actions;
+  }, [
+    m,
+    onAttachToOrchestrator,
+    onDetachFromOrchestrator,
+    onSetOrchestratorMuted,
+    props.project?.isScratch,
+    props.projectOrchestrationSupported,
+    thread.role,
+    thread.managedByThreadId,
+    thread.orchestratorMuted,
+  ]);
   const menuActions = useMemo<MenuAction[]>(() => {
     const nested = Platform.OS === "ios";
     const localized = (action: MenuAction): MenuAction => ({ ...action, title: m(action.title) });

@@ -8047,7 +8047,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               text: `Turn ${ordinal}`,
               attachments: [],
             }),
-            appContext,
+            ...(appContext === undefined ? {} : { appContext }),
           });
           return lastOffered();
         });

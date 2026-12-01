@@ -1,5 +1,8 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { getOrchestratorWorkers } from "@t3tools/client-runtime/project-orchestrator";
+import type {
+  OrchestratorSummaryItem,
+  OrchestratorWorkerStatus,
+} from "@t3tools/client-runtime/project-orchestrator";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -18,22 +21,21 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
-import { useThreadShell, useThreadShells } from "../../state/entities";
+import { useOrchestratorWorkers, useQuietThreadShell } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
-import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import {
-  deriveOrchestratorWorkerStripModel,
-  type OrchestratorWorkerPillStatus,
-  type OrchestratorWorkerStripSummaryBadge,
-} from "./orchestratorWorkerStrip.logic";
+import { deriveOrchestratorWorkerStripModel } from "./orchestratorWorkerStrip.logic";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import {
+  useMountAbortControllerRef,
+  useWorkerOrchestratorActions,
+} from "./useWorkerOrchestratorActions";
 
 const PILL_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
 
 export function workerStatusLabel(
-  status: OrchestratorWorkerPillStatus,
+  status: OrchestratorWorkerStatus,
   gt: ReturnType<typeof useGT>,
 ): string {
   switch (status) {
@@ -50,7 +52,7 @@ export function workerStatusLabel(
   }
 }
 
-export function workerStatusDotClassName(status: OrchestratorWorkerPillStatus): string {
+export function workerStatusDotClassName(status: OrchestratorWorkerStatus): string {
   switch (status) {
     case "approval":
       return "bg-warning-foreground";
@@ -65,30 +67,22 @@ export function workerStatusDotClassName(status: OrchestratorWorkerPillStatus): 
   }
 }
 
-function summaryBadgeColors(kind: OrchestratorWorkerStripSummaryBadge["kind"]): {
+function summaryBadgeColors(status: OrchestratorWorkerStatus): {
   readonly dotClassName: string;
   readonly textClassName: string;
 } {
-  switch (kind) {
-    case "needsApproval":
-      return { dotClassName: "bg-warning-foreground", textClassName: "text-warning-foreground" };
-    case "needsInput":
-      return {
-        dotClassName: "bg-adaptive-indigo-600-300",
-        textClassName: "text-adaptive-indigo-600-300",
-      };
+  const dotClassName = workerStatusDotClassName(status);
+  switch (status) {
+    case "approval":
+      return { dotClassName, textClassName: "text-warning-foreground" };
+    case "input":
+      return { dotClassName, textClassName: "text-adaptive-indigo-600-300" };
     case "failed":
-      return { dotClassName: "bg-danger-foreground", textClassName: "text-danger-foreground" };
+      return { dotClassName, textClassName: "text-danger-foreground" };
     case "working":
-      return {
-        dotClassName: "bg-adaptive-sky-600-400",
-        textClassName: "text-adaptive-sky-600-400",
-      };
+      return { dotClassName, textClassName: "text-adaptive-sky-600-400" };
     case "ready":
-      return {
-        dotClassName: "bg-adaptive-emerald-600-400",
-        textClassName: "text-foreground-muted",
-      };
+      return { dotClassName, textClassName: "text-foreground-muted" };
   }
 }
 
@@ -102,8 +96,7 @@ export function OrchestratorWorkerStrip(props: {
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const openLinkedThread = useOpenLinkedThread();
-  const threads = useThreadShells();
-  const workers = getOrchestratorWorkers(threads, {
+  const workers = useOrchestratorWorkers({
     environmentId: props.environmentId,
     threadId: props.orchestratorThreadId,
   });
@@ -112,6 +105,7 @@ export function OrchestratorWorkerStrip(props: {
     reportFailure: false,
   });
   const [freshSessionBusy, setFreshSessionBusy] = useState(false);
+  const freshSessionAbortRef = useMountAbortControllerRef();
 
   const openWorker = (worker: EnvironmentThreadShell) => {
     void Haptics.selectionAsync();
@@ -141,7 +135,10 @@ export function OrchestratorWorkerStrip(props: {
   };
 
   const handleFreshSession = () => {
-    if (freshSessionBusy || !props.canOperateThread) return;
+    const controller = freshSessionAbortRef.current;
+    if (freshSessionBusy || !props.canOperateThread || !controller || controller.signal.aborted) {
+      return;
+    }
     Dialog.confirm({
       title: gt("Start fresh orchestrator session?"),
       message: gt(
@@ -149,11 +146,18 @@ export function OrchestratorWorkerStrip(props: {
       ),
       confirmText: gt("Fresh session"),
       onConfirm: () => {
+        const activeController = freshSessionAbortRef.current;
+        if (!activeController || activeController.signal.aborted) return;
+        const { signal } = activeController;
         setFreshSessionBusy(true);
-        void ensureOrchestrator({
-          environmentId: props.environmentId,
-          input: { projectId: props.projectId, freshSession: true },
-        }).then((result) => {
+        void ensureOrchestrator(
+          {
+            environmentId: props.environmentId,
+            input: { projectId: props.projectId, freshSession: true },
+          },
+          { signal },
+        ).then((result) => {
+          if (signal.aborted) return;
           setFreshSessionBusy(false);
           if (result._tag === "Failure") {
             if (!isAtomCommandInterrupted(result)) {
@@ -181,11 +185,11 @@ export function OrchestratorWorkerStrip(props: {
     });
   };
 
-  const badgeLabel = (badge: OrchestratorWorkerStripSummaryBadge): string => {
-    switch (badge.kind) {
-      case "needsApproval":
+  const badgeLabel = (badge: OrchestratorSummaryItem): string => {
+    switch (badge.status) {
+      case "approval":
         return gt("{count} approval", { count: badge.count });
-      case "needsInput":
+      case "input":
         return gt("{count} input", { count: badge.count });
       case "failed":
         return gt("{count} failed", { count: badge.count });
@@ -296,9 +300,9 @@ export function OrchestratorWorkerStrip(props: {
         >
           <View className="flex-row items-center gap-2.5 px-4">
             {model.badges.map((badge) => {
-              const colors = summaryBadgeColors(badge.kind);
+              const colors = summaryBadgeColors(badge.status);
               return (
-                <View key={badge.kind} className="shrink-0 flex-row items-center gap-1">
+                <View key={badge.status} className="shrink-0 flex-row items-center gap-1">
                   <View className={cn("h-1.5 w-1.5 shrink-0 rounded-full", colors.dotClassName)} />
                   <Text
                     className={cn("text-xs tabular-nums", colors.textClassName)}
@@ -368,15 +372,18 @@ export function ManagedByOrchestratorBar(props: {
 }) {
   const gt = useGT();
   const openLinkedThread = useOpenLinkedThread();
-  const orchestrator = useThreadShell({
+  const orchestrator = useQuietThreadShell({
     environmentId: props.environmentId,
     threadId: props.orchestratorThreadId,
   });
-  const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
-    reportFailure: false,
-  });
-  const [busyAction, setBusyAction] = useState<"mute" | "detach" | null>(null);
-  const busy = busyAction !== null;
+  const { busyActions, toggleMute, detach } = useWorkerOrchestratorActions(props.canOperateThread);
+  const busyAction = busyActions[props.threadId];
+  const busy = busyAction !== undefined;
+  const workerTarget = {
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+    muted: props.muted,
+  };
 
   const openOrchestrator = () => {
     void Haptics.selectionAsync();
@@ -384,60 +391,6 @@ export function ManagedByOrchestratorBar(props: {
     openLinkedThread({
       environmentId: String(props.environmentId),
       threadId: String(props.orchestratorThreadId),
-    });
-  };
-
-  const toggleMute = () => {
-    if (busy || !props.canOperateThread) return;
-    void Haptics.selectionAsync();
-    setBusyAction("mute");
-    void updateMetadata({
-      environmentId: props.environmentId,
-      input: { threadId: props.threadId, orchestratorMuted: !props.muted },
-    }).then((result) => {
-      setBusyAction(null);
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        Dialog.alert(
-          props.muted
-            ? gt("Could not unmute orchestrator updates")
-            : gt("Could not mute orchestrator updates"),
-          error instanceof Error
-            ? (errorDisplayMessage(error, m) ?? error.message)
-            : gt("Try again."),
-        );
-      }
-    });
-  };
-
-  const detach = () => {
-    if (busy || !props.canOperateThread) return;
-    Dialog.confirm({
-      title: gt("Detach from Orchestrator?"),
-      message: gt(
-        "This thread will become a standalone thread and stop reporting status to the orchestrator.",
-      ),
-      confirmText: gt("Detach"),
-      destructive: true,
-      onConfirm: () => {
-        void Haptics.selectionAsync();
-        setBusyAction("detach");
-        void updateMetadata({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId, managedByThreadId: null },
-        }).then((result) => {
-          setBusyAction(null);
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            const error = squashAtomCommandFailure(result);
-            Dialog.alert(
-              gt("Could not detach from Orchestrator"),
-              error instanceof Error
-                ? (errorDisplayMessage(error, m) ?? error.message)
-                : gt("Try again."),
-            );
-          }
-        });
-      },
     });
   };
 
@@ -493,7 +446,7 @@ export function ManagedByOrchestratorBar(props: {
             accessibilityState={{ disabled: busy, busy: busyAction === "mute" }}
             hitSlop={PILL_HIT_SLOP}
             disabled={busy}
-            onPress={toggleMute}
+            onPress={() => toggleMute(workerTarget)}
             className="min-h-9 shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 active:opacity-70 disabled:opacity-50"
           >
             {busyAction === "mute" ? (
@@ -509,7 +462,7 @@ export function ManagedByOrchestratorBar(props: {
             accessibilityState={{ disabled: busy, busy: busyAction === "detach" }}
             hitSlop={PILL_HIT_SLOP}
             disabled={busy}
-            onPress={detach}
+            onPress={() => detach(workerTarget)}
             className="min-h-9 shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 active:opacity-70 disabled:opacity-50"
           >
             {busyAction === "detach" ? (

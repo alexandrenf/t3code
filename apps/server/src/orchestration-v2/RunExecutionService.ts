@@ -679,6 +679,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly projectAppContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
 }
 
 type RunBaselineInput = Pick<
@@ -2272,10 +2273,16 @@ export const layer: Layer.Layer<
           }),
         );
         yield* touchMcpCredential;
-        const appContext = yield* McpAppModelContext.forProvider(
+        const mcpAppContext = yield* McpAppModelContext.forProvider(
           mcpAppModelContext,
           input.run.threadId,
         );
+        const appContext =
+          input.projectAppContext === undefined || input.projectAppContext.length === 0
+            ? mcpAppContext
+            : mcpAppContext.length === 0
+              ? input.projectAppContext
+              : [...input.projectAppContext, ...mcpAppContext];
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,

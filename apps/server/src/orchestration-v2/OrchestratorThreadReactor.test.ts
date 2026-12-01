@@ -1520,6 +1520,7 @@ describe("OrchestratorThreadReactor", () => {
         const stoppedThreads: Array<ThreadId> = [];
         const stoppedDelegatedTasks: Array<ThreadId> = [];
 
+        let listProjectThreadsCalls = 0;
         const deps: Parameters<typeof ensureProjectOrchestrator>[1] = {
           lock,
           projectService: {
@@ -1537,8 +1538,6 @@ describe("OrchestratorThreadReactor", () => {
               }),
           },
           threadManagement: {
-            getThreadShell: orchestrator.getThreadShell,
-            getShellSnapshot: orchestrator.getShellSnapshot,
             dispatch: (command) => {
               if (command.type === "thread.stop") {
                 stoppedThreads.push(command.threadId);
@@ -1551,7 +1550,10 @@ describe("OrchestratorThreadReactor", () => {
               }),
           },
           orchestrationEngine: {
-            listManagedWorkers: orchestrator.listManagedWorkers,
+            listProjectOrchestratorThreads: (pid) => {
+              listProjectThreadsCalls += 1;
+              return orchestrator.listProjectOrchestratorThreads(pid);
+            },
           },
           providerRegistry: {
             getProviders: Effect.succeed([]),
@@ -1566,7 +1568,14 @@ describe("OrchestratorThreadReactor", () => {
                   yield* Deferred.await(releaseLaunch);
                 }
                 const threadId = ThreadId.make(`thread:orch:ensured-${current}`);
-                yield* createThread({ id: threadId, title: input.title, role: "orchestrator" });
+                yield* createThread({
+                  id: threadId,
+                  title: input.title,
+                  role: "orchestrator",
+                }).pipe(
+                  Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
+                  Effect.orDie,
+                );
                 return {
                   threadId,
                   projectId,
@@ -1668,6 +1677,13 @@ describe("OrchestratorThreadReactor", () => {
         assert.isNotNull((yield* projections.getThread(orphanOrchId)).archivedAt);
         assert.include(stoppedThreads, orphanOrchId);
         assert.include(stoppedDelegatedTasks, orphanOrchId);
+
+        // No-op open performs exactly one narrow orchestrator-thread query (0 getShellSnapshot/getThreadShell calls).
+        const callsBeforeNoop = listProjectThreadsCalls;
+        const noop = yield* ensureProjectOrchestrator({ projectId }, deps);
+        assert.isFalse(noop.created);
+        assert.equal(noop.threadId, rolledOver.threadId);
+        assert.equal(listProjectThreadsCalls - callsBeforeNoop, 1);
 
         // Corrupt binding (pointing to a non-orchestrator thread) is not reused.
         const nonOrchId = ThreadId.make("thread:standard:not-an-orch");
@@ -2350,6 +2366,24 @@ describe("OrchestratorThreadReactor", () => {
           })
           .pipe(Effect.flip);
         assert.equal(workflowAttachErr._tag, "OrchestratorDispatchError");
+
+        // Attaching an archived unmanaged thread via thread.metadata.update is rejected.
+        const archivedCandidateId = ThreadId.make("thread:guard:archived-candidate");
+        yield* createThread({ id: archivedCandidateId, title: "Archived Candidate" });
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("cmd:guard:archive-candidate"),
+          threadId: archivedCandidateId,
+        });
+        const archivedAttachErr = yield* orchestrator
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("cmd:guard:attach-archived"),
+            threadId: archivedCandidateId,
+            managedByThreadId: orchCurrent,
+          })
+          .pipe(Effect.flip);
+        assert.equal(archivedAttachErr._tag, "OrchestratorDispatchError");
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -2428,5 +2462,289 @@ describe("OrchestratorThreadReactor", () => {
         assert.notMatch(reqWake.text, /[\r\u2028\u2029]/);
         assert.include(reqWake.notification?.summary ?? "", "Track 'B'");
       }).pipe(Effect.provide(makeTestLayer({ coalesceWindowMs: 0 }))),
+  );
+
+  it.effect(
+    "performs zero SQL reads for standard-thread events after startup seeding and bounds reconcileStartup queries",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerProjection = ProjectionStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerProjects = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
+        const layerLedger = ProjectOrchestratorLedger.layer.pipe(Layer.provide(layerDatabase));
+        const layerHarness = ProviderReplayHarness.layerWithRegistry(
+          { name: "orchestrator-reactor-perf" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: layerDatabase },
+        );
+        const baseLayer = Layer.mergeAll(layerHarness, layerProjection, layerProjects, layerLedger);
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const realProjections = yield* ProjectionStore.ProjectionStoreV2;
+          const realLedger = yield* ProjectOrchestratorLedger.ProjectOrchestratorLedger;
+          const eventSink = yield* EventSink.EventSinkV2;
+
+          const orchId = ThreadId.make("thread:orch:perf");
+          const standardId = ThreadId.make("thread:standard:perf");
+          yield* createThread({ id: orchId, title: "Perf Orch", role: "orchestrator" });
+          yield* createThread({ id: standardId, title: "Standard Thread" });
+
+          const workerIds = Array.from({ length: 5 }, (_, idx) =>
+            ThreadId.make(`thread:worker:perf-${idx + 1}`),
+          );
+          const occurredAt = DateTime.makeUnsafe(NOW_MS + 1_000);
+          for (let i = 0; i < workerIds.length; i += 1) {
+            const wid = workerIds[i]!;
+            yield* createThread({
+              id: wid,
+              title: `Perf Worker ${i + 1}`,
+              role: "worker",
+              managedByThreadId: orchId,
+            });
+            const oldRunId = RunId.make(`run:perf:${i}:old`);
+            const latestRunId = RunId.make(`run:perf:${i}:latest`);
+            yield* eventSink.write({
+              events: [
+                makeRunEvent({
+                  threadId: wid,
+                  runId: oldRunId,
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt,
+                }),
+                makeRunEvent({
+                  threadId: wid,
+                  runId: latestRunId,
+                  ordinal: 2,
+                  status: "completed",
+                  occurredAt,
+                }),
+                {
+                  id: EventId.make(`evt:perf:req:${i}`),
+                  type: "runtime-request.updated",
+                  threadId: wid,
+                  runId: latestRunId,
+                  occurredAt,
+                  payload: {
+                    id: RuntimeRequestId.make(`req:perf:${i}`),
+                    nodeId: NodeId.make(`node:perf:${i}`),
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: "user_input",
+                    status: "resolved",
+                    responseCapability: { type: "message" },
+                    createdAt: occurredAt,
+                    resolvedAt: occurredAt,
+                  },
+                },
+              ],
+            });
+            // Mark latest run already woken in ledger so reconcileStartup skips message reads.
+            yield* realLedger.recordAutoWake({
+              orchestratorThreadId: orchId,
+              workerThreadId: wid,
+              runId: latestRunId,
+              sequence: i + 1,
+              now: occurredAt,
+              maxConsecutiveAutoTurns: 5,
+            });
+          }
+
+          const counts = {
+            findThread: 0,
+            getThreadRecords: 0,
+            getThreadRecordsFilters: [] as Array<unknown>,
+            getLatestTerminalRun: 0,
+            getRunMessage: 0,
+            getMessagesById: 0,
+            listOrchestratorsForWorker: 0,
+          };
+
+          const instrumentedProjections = ProjectionStore.ProjectionStoreV2.of({
+            ...realProjections,
+            findThread: (id) => {
+              counts.findThread += 1;
+              return realProjections.findThread(id);
+            },
+            getThreadRecords: (id, fields, filter) => {
+              counts.getThreadRecords += 1;
+              counts.getThreadRecordsFilters.push({ fields, filter });
+              return realProjections.getThreadRecords(id, fields, filter);
+            },
+            getLatestTerminalRun: (id) => {
+              counts.getLatestTerminalRun += 1;
+              return realProjections.getLatestTerminalRun(id);
+            },
+            getRunMessage: (tid, rid) => {
+              counts.getRunMessage += 1;
+              return realProjections.getRunMessage(tid, rid);
+            },
+            getMessagesById: (tid, mids) => {
+              counts.getMessagesById += 1;
+              return realProjections.getMessagesById(tid, mids);
+            },
+          });
+
+          const instrumentedLedger = ProjectOrchestratorLedger.ProjectOrchestratorLedger.of({
+            ...realLedger,
+            listOrchestratorsForWorker: (wid) => {
+              counts.listOrchestratorsForWorker += 1;
+              return realLedger.listOrchestratorsForWorker(wid);
+            },
+          });
+
+          const reactorLayer = OrchestratorThreadReactor.layerWithConfig({
+            coalesceWindowMs: 0,
+          }).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(Orchestrator.OrchestratorV2, orchestrator),
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, instrumentedProjections),
+                Layer.succeed(
+                  ProjectOrchestratorLedger.ProjectOrchestratorLedger,
+                  instrumentedLedger,
+                ),
+              ),
+            ),
+          );
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const reactor = yield* OrchestratorThreadReactor.OrchestratorThreadReactor;
+              yield* reactor.start();
+
+              // Startup reconciliation grouped 5 workers under 1 orchestrator:
+              // 1 findThread (orchestrator only), 5 pending-only getThreadRecords,
+              // 5 LIMIT-1 getLatestTerminalRun, and 0 getRunMessage/getMessagesById!
+              assert.equal(counts.findThread, 1);
+              assert.equal(counts.getThreadRecords, 5);
+              for (const call of counts.getThreadRecordsFilters) {
+                assert.deepEqual(call, {
+                  fields: ["runtimeRequests"],
+                  filter: { runtimeRequestStatuses: ["pending"] },
+                });
+              }
+              assert.equal(counts.getLatestTerminalRun, 5);
+              assert.equal(counts.getRunMessage, 0);
+              assert.equal(counts.getMessagesById, 0);
+
+              // Reset counters and feed standard-thread events across all hot event types.
+              counts.findThread = 0;
+              counts.getThreadRecords = 0;
+              counts.getLatestTerminalRun = 0;
+              counts.getRunMessage = 0;
+              counts.getMessagesById = 0;
+              counts.listOrchestratorsForWorker = 0;
+
+              const standardThread = yield* realProjections.getThread(standardId);
+              const standardEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [
+                {
+                  id: EventId.make("evt:perf:std-created"),
+                  type: "thread.created",
+                  threadId: ThreadId.make("thread:standard:perf-new"),
+                  occurredAt,
+                  payload: { ...standardThread, id: ThreadId.make("thread:standard:perf-new") },
+                },
+                {
+                  id: EventId.make("evt:perf:std-msg"),
+                  type: "message.updated",
+                  threadId: standardId,
+                  occurredAt,
+                  payload: {
+                    id: MessageId.make("msg:perf:std"),
+                    threadId: standardId,
+                    runId: RunId.make("run:perf:std"),
+                    nodeId: null,
+                    role: "user",
+                    text: "hello",
+                    attachments: [],
+                    streaming: false,
+                    createdBy: "user",
+                    creationSource: "web",
+                    createdAt: occurredAt,
+                    updatedAt: occurredAt,
+                  },
+                },
+                {
+                  ...makeRunEvent({
+                    threadId: standardId,
+                    runId: RunId.make("run:perf:std"),
+                    ordinal: 1,
+                    status: "queued",
+                    occurredAt,
+                  }),
+                  type: "run.created",
+                },
+                makeRunEvent({
+                  threadId: standardId,
+                  runId: RunId.make("run:perf:std"),
+                  ordinal: 1,
+                  status: "completed",
+                  occurredAt,
+                }),
+                {
+                  id: EventId.make("evt:perf:std-req"),
+                  type: "runtime-request.updated",
+                  threadId: standardId,
+                  runId: RunId.make("run:perf:std"),
+                  occurredAt,
+                  payload: {
+                    id: RuntimeRequestId.make("req:perf:std"),
+                    nodeId: NodeId.make("node:perf:std"),
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: "user_input",
+                    status: "pending",
+                    responseCapability: { type: "message" },
+                    createdAt: occurredAt,
+                    resolvedAt: null,
+                  },
+                },
+                {
+                  id: EventId.make("evt:perf:std-pr"),
+                  type: "thread.pull-request-link-updated",
+                  threadId: standardId,
+                  occurredAt,
+                  payload: makePullRequestLink(404, "open", "failing"),
+                },
+                {
+                  id: EventId.make("evt:perf:std-meta"),
+                  type: "thread.metadata-updated",
+                  threadId: standardId,
+                  occurredAt,
+                  payload: { ...standardThread, title: "Updated Standard" },
+                },
+                {
+                  id: EventId.make("evt:perf:std-archive"),
+                  type: "thread.archived",
+                  threadId: standardId,
+                  occurredAt,
+                  payload: { ...standardThread, archivedAt: occurredAt },
+                },
+                {
+                  id: EventId.make("evt:perf:std-delete"),
+                  type: "thread.deleted",
+                  threadId: standardId,
+                  occurredAt,
+                  payload: { ...standardThread, deletedAt: occurredAt },
+                },
+              ];
+
+              for (const event of standardEvents) {
+                yield* reactor.handle(event);
+              }
+
+              assert.equal(counts.findThread, 0);
+              assert.equal(counts.getThreadRecords, 0);
+              assert.equal(counts.getLatestTerminalRun, 0);
+              assert.equal(counts.getRunMessage, 0);
+              assert.equal(counts.getMessagesById, 0);
+              assert.equal(counts.listOrchestratorsForWorker, 0);
+            }).pipe(Effect.provide(reactorLayer)),
+          );
+        }).pipe(Effect.provide(baseLayer));
+      }),
   );
 });

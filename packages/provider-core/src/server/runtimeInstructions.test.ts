@@ -228,4 +228,28 @@ describe("formatProjectContextChunks", () => {
     assert.include(pinnedText, "<\\/PROJECT_INSTRUCTIONS>");
     assert.include(pinnedText, "- [file] context: docs/guide.md");
   });
+
+  it("preserves UTF-8 byte bounds and never splits surrogate pairs or multi-byte code points", () => {
+    const encoder = new TextEncoder();
+    const mixed = [
+      "a".repeat(30) + "é".repeat(30) + "漢".repeat(30) + "🚀".repeat(30),
+      "🧪".repeat(60),
+      "日本語と絵文字🎉の境界テスト".repeat(12),
+    ].join("\n\n");
+    const maxBytes = 140;
+    const chunks = formatProjectContextChunks(mixed, undefined, maxBytes);
+    assert.isAtLeast(chunks.length, 4);
+
+    const reassembled: Array<string> = [];
+    for (const chunk of chunks) {
+      assert.isAtMost(encoder.encode(chunk.text).length, maxBytes);
+      assert.isTrue(chunk.text.isWellFormed(), `Chunk ${chunk.key} split a surrogate pair`);
+      const firstNewline = chunk.text.indexOf("\n");
+      const lastNewline = chunk.text.lastIndexOf("\n");
+      reassembled.push(chunk.text.slice(firstNewline + 1, lastNewline));
+    }
+
+    const joined = reassembled.join("");
+    assert.equal(joined.replaceAll(/\s+/g, ""), mixed.replaceAll(/\s+/g, ""));
+  });
 });

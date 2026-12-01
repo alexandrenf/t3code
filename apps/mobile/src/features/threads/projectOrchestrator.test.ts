@@ -92,9 +92,9 @@ vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentsStillUploading: () => false,
 }));
 vi.mock("../../state/entities", () => ({
+  useEnvironmentServerConfig: () => null,
   useProject: () => null,
-  useServerConfigs: () => new Map(),
-  useThreadShell: () => null,
+  useQuietThreadShell: () => null,
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentPresentation: () => ({ isReady: true, presentation: null }),
@@ -147,17 +147,16 @@ import {
   resolveSettingsProjectInstructionsTarget,
 } from "../settings/projectInstructions.logic";
 import { resolveProjectInstructionsEditorState } from "../settings/SettingsProjectInstructionsRouteScreen";
+import { resolveOrchestratorWorkerStatus } from "@t3tools/client-runtime/project-orchestrator";
 import { collectChildUserInputAttachments } from "./ChildThreadApprovals";
-import {
-  deriveOrchestratorWorkerStripModel,
-  resolveOrchestratorWorkerPillStatus,
-} from "./orchestratorWorkerStrip.logic";
+import { deriveOrchestratorWorkerStripModel } from "./orchestratorWorkerStrip.logic";
 import {
   buildOrchestratorThreadMenuActions,
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
   layoutThreadListV2RowMenuActions,
+  partitionThreadArrangementSections,
   resolveOrchestratorInitProject,
   threadListV2ListItemsAreEqual,
 } from "./threadListV2";
@@ -473,11 +472,11 @@ describe("OrchestratorWorkerStrip state logic", () => {
       hasPendingUserInput: true,
     });
 
-    expect(resolveOrchestratorWorkerPillStatus(approvalWorker)).toBe("approval");
-    expect(resolveOrchestratorWorkerPillStatus(inputWorker)).toBe("input");
-    expect(resolveOrchestratorWorkerPillStatus(failedWorker)).toBe("failed");
-    expect(resolveOrchestratorWorkerPillStatus(workingWorker)).toBe("working");
-    expect(resolveOrchestratorWorkerPillStatus(readyWorker)).toBe("ready");
+    expect(resolveOrchestratorWorkerStatus(approvalWorker)).toBe("approval");
+    expect(resolveOrchestratorWorkerStatus(inputWorker)).toBe("input");
+    expect(resolveOrchestratorWorkerStatus(failedWorker)).toBe("failed");
+    expect(resolveOrchestratorWorkerStatus(workingWorker)).toBe("working");
+    expect(resolveOrchestratorWorkerStatus(readyWorker)).toBe("ready");
 
     const model = deriveOrchestratorWorkerStripModel([
       readyWorker,
@@ -497,11 +496,11 @@ describe("OrchestratorWorkerStrip state logic", () => {
       muted: 1,
     });
     expect(model.badges).toEqual([
-      { kind: "needsApproval", count: 1 },
-      { kind: "needsInput", count: 1 },
-      { kind: "failed", count: 1 },
-      { kind: "working", count: 1 },
-      { kind: "ready", count: 1 },
+      { status: "approval", count: 1 },
+      { status: "input", count: 1 },
+      { status: "failed", count: 1 },
+      { status: "working", count: 1 },
+      { status: "ready", count: 1 },
     ]);
     expect(model.workers.map((entry) => [entry.worker.id, entry.status, entry.muted])).toEqual([
       [ThreadId.make("w-approval"), "approval", false],
@@ -1274,5 +1273,84 @@ describe("Escalated child user input attachments", () => {
         q1: { attachmentCount: 1, attachmentsBlocked: true },
       }),
     ).toBeNull();
+  });
+});
+
+describe("ThreadArrangementSheet section partitioning", () => {
+  it("never dumps active orchestrators or active managed workers into settled or inflates settledCount", () => {
+    const orchestrator = makeThread({
+      id: ThreadId.make("orch-1"),
+      title: "Project Orchestrator",
+      role: "orchestrator",
+    });
+    const activeWorker = makeThread({
+      id: ThreadId.make("worker-active"),
+      title: "Active Worker",
+      managedByThreadId: orchestrator.id,
+    });
+    const pinnedRegular = makeThread({
+      id: ThreadId.make("pinned-1"),
+      title: "Pinned Thread",
+      pinnedAt: NOW,
+    });
+    const activeRegular = makeThread({
+      id: ThreadId.make("active-1"),
+      title: "Active Thread",
+    });
+    const settledRegular = makeThread({
+      id: ThreadId.make("settled-1"),
+      title: "Settled Thread",
+      settledOverride: "settled",
+    });
+    const queuedSettled = makeThread({
+      id: ThreadId.make("settled-queued"),
+      title: "Queued Settled Thread",
+      settledOverride: "settled",
+    });
+    const snoozedThread = makeThread({
+      id: ThreadId.make("snoozed-1"),
+      title: "Snoozed Thread",
+      snoozedUntil: "2026-06-03T00:00:00.000Z",
+      settledOverride: "settled",
+    });
+    const unlistedSubagent = makeThread({
+      id: ThreadId.make("subagent-1"),
+      title: "Hidden Subagent",
+      lineage: {
+        parentThreadId: activeRegular.id,
+        rootThreadId: activeRegular.id,
+        relationshipToParent: "subagent",
+      },
+    });
+    const archivedThread = makeThread({
+      id: ThreadId.make("archived-1"),
+      title: "Archived Thread",
+      archivedAt: NOW,
+      settledOverride: "settled",
+    });
+
+    const sections = partitionThreadArrangementSections({
+      threads: [
+        orchestrator,
+        activeWorker,
+        pinnedRegular,
+        activeRegular,
+        settledRegular,
+        queuedSettled,
+        snoozedThread,
+        unlistedSubagent,
+        archivedThread,
+      ],
+      now: NOW,
+      queuedThreadKeys: new Set([`${environmentId}:${queuedSettled.id}`]),
+      settlementEnvironmentIds: new Set([environmentId]),
+      snoozeEnvironmentIds: new Set([environmentId]),
+    });
+
+    expect(sections.pinned.map((t) => t.id)).toEqual([pinnedRegular.id]);
+    expect(sections.active.map((t) => t.id)).toEqual([activeRegular.id, queuedSettled.id]);
+    expect(sections.snoozed.map((t) => t.id)).toEqual([snoozedThread.id]);
+    expect(sections.settled.map((t) => t.id)).toEqual([settledRegular.id]);
+    expect(sections.settled.length).toBe(1);
   });
 });

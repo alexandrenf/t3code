@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts";
 
+import { projectKey, threadKey } from "./state/entities.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
 
 export function isOrchestratorThread(
@@ -12,6 +13,59 @@ export function isManagedWorkerThread(
   thread: Pick<EnvironmentThreadShell, "managedByThreadId"> | null | undefined,
 ): boolean {
   return thread?.managedByThreadId !== undefined && thread.managedByThreadId !== null;
+}
+
+export interface ProjectOrchestratorIndex {
+  readonly byThreadKey: ReadonlyMap<string, EnvironmentThreadShell>;
+  readonly byProjectKey: ReadonlyMap<string, EnvironmentThreadShell>;
+}
+
+export function indexProjectOrchestrators(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+): ProjectOrchestratorIndex {
+  const byThreadKey = new Map<string, EnvironmentThreadShell>();
+  const byProjectKey = new Map<string, EnvironmentThreadShell>();
+
+  for (const thread of threads) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    const tKey = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
+    if (!byThreadKey.has(tKey)) {
+      byThreadKey.set(tKey, thread);
+    }
+    if (thread.role === "orchestrator") {
+      const pKey = projectKey({ environmentId: thread.environmentId, projectId: thread.projectId });
+      if (!byProjectKey.has(pKey)) {
+        byProjectKey.set(pKey, thread);
+      }
+    }
+  }
+
+  return { byThreadKey, byProjectKey };
+}
+
+export function getProjectOrchestratorFromIndex(
+  index: ProjectOrchestratorIndex,
+  project:
+    | Pick<EnvironmentProject, "environmentId" | "id" | "orchestratorThreadId">
+    | null
+    | undefined,
+): EnvironmentThreadShell | null {
+  if (!project) return null;
+  if (project.orchestratorThreadId != null) {
+    return (
+      index.byThreadKey.get(
+        threadKey({
+          environmentId: project.environmentId,
+          threadId: project.orchestratorThreadId,
+        }),
+      ) ?? null
+    );
+  }
+  return (
+    index.byProjectKey.get(
+      projectKey({ environmentId: project.environmentId, projectId: project.id }),
+    ) ?? null
+  );
 }
 
 export function getProjectOrchestratorThread(
@@ -164,4 +218,21 @@ export function summarizeOrchestratorWorkers(
     ready,
     muted,
   };
+}
+
+export interface OrchestratorSummaryItem {
+  readonly status: OrchestratorWorkerStatus;
+  readonly count: number;
+}
+
+export function buildOrchestratorSummaryItems(
+  counts: OrchestratorWorkerCounts,
+): ReadonlyArray<OrchestratorSummaryItem> {
+  const items: OrchestratorSummaryItem[] = [];
+  if (counts.needsApproval > 0) items.push({ status: "approval", count: counts.needsApproval });
+  if (counts.needsInput > 0) items.push({ status: "input", count: counts.needsInput });
+  if (counts.failed > 0) items.push({ status: "failed", count: counts.failed });
+  if (counts.working > 0) items.push({ status: "working", count: counts.working });
+  if (counts.ready > 0) items.push({ status: "ready", count: counts.ready });
+  return items;
 }

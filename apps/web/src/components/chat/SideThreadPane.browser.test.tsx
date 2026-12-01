@@ -6,7 +6,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
-import { useEnvironmentScope } from "../../state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -38,6 +38,7 @@ describe("SideThreadPane worker detachment", () => {
     vi.mocked(useQuietThreadProjection).mockReturnValue(null);
     vi.mocked(useEnvironmentShellStatus).mockReturnValue("live");
     vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
     vi.mocked(useEnvironmentThread).mockReturnValue({
       status: "empty",
       data: { _tag: "None" },
@@ -88,6 +89,7 @@ describe("SideThreadPane worker detachment", () => {
     vi.mocked(useQuietThreadProjection).mockReturnValue(null);
     vi.mocked(useEnvironmentShellStatus).mockReturnValue("live");
     vi.mocked(useEnvironmentScope).mockReturnValue(false);
+    vi.mocked(readEnvironmentScope).mockReturnValue(false);
     vi.mocked(useEnvironmentThread).mockReturnValue({
       status: "empty",
       data: { _tag: "None" },
