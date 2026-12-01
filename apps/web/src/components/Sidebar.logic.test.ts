@@ -19,6 +19,7 @@ import {
   orderThreadsWithOrchestrators,
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
+  resolveSidebarRowAccessibility,
   resolveSidebarRowStatus,
   resolveSidebarThreadStatus,
   resolveThreadStatusPill,
@@ -2230,5 +2231,35 @@ describe("project orchestrator sidebar ordering and folder dot", () => {
         excludedActiveKeys: arranged.nestedWorkerKeys,
       }).kind,
     ).toBe("pin");
+  });
+});
+
+describe("resolveSidebarRowAccessibility", () => {
+  it("announces Project Orchestrator and muted orchestrator updates in the row label", () => {
+    expect(
+      resolveSidebarRowAccessibility({
+        title: "Orchestrator",
+        statusLabel: "Working",
+        projectDisplayName: "t3code",
+        isActive: true,
+        isOrchestrator: true,
+      }),
+    ).toEqual({
+      label: "Orchestrator, Project Orchestrator, Working, t3code",
+      current: "page",
+    });
+
+    expect(
+      resolveSidebarRowAccessibility({
+        title: "Worker 1",
+        statusLabel: null,
+        projectDisplayName: "t3code",
+        isActive: false,
+        isOrchestratorMuted: true,
+      }),
+    ).toEqual({
+      label: "Worker 1, Orchestrator updates muted, t3code",
+      current: undefined,
+    });
   });
 });

@@ -124,8 +124,12 @@ function isActiveOrchestrator(
   return thread !== null && thread.deletedAt === null && thread.archivedAt === null;
 }
 
+const WORKER_LABEL_LINE_BREAKS = /[\r\u2028\u2029]/g;
+
 function workerLabelOf(thread: Pick<OrchestrationV2AppThread, "id" | "title">): string {
-  return reportLabel(thread.title) ?? thread.id;
+  const firstLine = reportLabel(thread.title.replaceAll(WORKER_LABEL_LINE_BREAKS, "\n"));
+  const sanitized = firstLine?.replaceAll('"', "'").trim();
+  return sanitized !== undefined && sanitized.length > 0 ? sanitized : thread.id;
 }
 
 function notablePullRequestStateOf(link: ThreadPullRequestLink): NotablePullRequestState | null {

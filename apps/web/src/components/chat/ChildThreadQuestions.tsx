@@ -21,6 +21,7 @@ import { T, useGT, Var } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
 
+import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
@@ -108,7 +109,7 @@ function ChildQuestion({
     <section
       aria-label={gt("Question from {title}", { title: entry.title })}
       data-testid={`child-thread-question-${userInput.requestId}`}
-      className="rounded-lg border border-border bg-background p-3 text-xs"
+      className="shrink-0 rounded-2xl border border-border bg-card p-3 text-xs shadow-composer dark:bg-(--surface-raised)"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <p className="min-w-0 truncate font-medium">
@@ -137,7 +138,7 @@ function ChildQuestion({
                   {question.header}
                 </p>
               ) : null}
-              <p className="text-foreground">{question.question}</p>
+              <p className="wrap-anywhere text-foreground">{question.question}</p>
               {question.options.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
                   {question.options.map((option) => {
@@ -147,9 +148,11 @@ function ChildQuestion({
                       <Button
                         key={optionValue}
                         type="button"
-                        size="xs"
+                        size="sm-multiline"
                         variant={selected ? "default" : "outline"}
+                        aria-pressed={selected}
                         disabled={!canRespond || !isLive || isBusy}
+                        className="max-w-full justify-start text-left"
                         onClick={() =>
                           setDraftAnswers((current) => ({
                             ...current,
@@ -161,7 +164,19 @@ function ChildQuestion({
                           }))
                         }
                       >
-                        {option.label}
+                        <span className="flex min-w-0 flex-col items-start gap-0.5 text-left">
+                          <span className="wrap-anywhere">{option.label}</span>
+                          {option.description ? (
+                            <span
+                              className={cn(
+                                "text-2xs font-normal wrap-anywhere",
+                                selected ? "text-primary-foreground/80" : "text-muted-foreground",
+                              )}
+                            >
+                              {option.description}
+                            </span>
+                          ) : null}
+                        </span>
                       </Button>
                     );
                   })}
@@ -198,7 +213,7 @@ function ChildQuestion({
         })}
       </div>
       {!isLive ? (
-        <p className="mt-2 text-warning">
+        <p className="mt-2 text-warning-foreground">
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
         </p>
       ) : null}
@@ -225,7 +240,7 @@ function ChildQuestion({
         ) : null}
       </div>
       {error !== null ? (
-        <p role="alert" className="mt-2 text-destructive">
+        <p role="alert" className="mt-2 text-destructive-foreground">
           {error}
         </p>
       ) : null}
@@ -237,7 +252,7 @@ export function ChildThreadQuestions({ threadRef }: { threadRef: ScopedThreadRef
   const userInputs = useAtomValue(childThreadUserInputsAtom(threadRef));
   if (userInputs.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
+    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-y-auto">
       {userInputs.map((entry) => (
         <ChildQuestion
           key={JSON.stringify([

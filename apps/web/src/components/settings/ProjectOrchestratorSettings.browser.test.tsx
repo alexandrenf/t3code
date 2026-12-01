@@ -2,6 +2,7 @@ import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection
 import {
   EnvironmentId,
   PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH,
+  PROJECT_PINNED_CONTEXT_MAX,
   PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH,
   ProjectId,
   type ProjectPinnedContextEntry,
@@ -121,7 +122,7 @@ describe("ProjectOrchestratorSettings", () => {
     );
   }
 
-  it("blocks editing on query failure and shows an error alert with Retry", async () => {
+  it("hides fake empty inputs on query failure and loading, and shows an error alert with Retry", async () => {
     setupDefaults();
     const refresh = vi.fn();
     const updateProject = vi.fn();
@@ -137,20 +138,35 @@ describe("ProjectOrchestratorSettings", () => {
       }),
     );
 
-    await using screen = await render(
-      <ProjectOrchestratorSettings members={[makeMember(capableEnv, "proj-1")]} />,
-    );
+    const member = makeMember(capableEnv, "proj-1");
+    await using screen = await render(<ProjectOrchestratorSettings members={[member]} />);
 
     const alert = screen.getByRole("alert");
     await expect.element(alert).toBeInTheDocument();
     await expect.element(alert.getByText("Connection dropped")).toBeInTheDocument();
-    await expect.element(screen.getByLabelText("Project instructions")).toBeDisabled();
-    await expect.element(screen.getByLabelText("Pinned context label")).toBeDisabled();
-    await expect.element(screen.getByRole("button", { name: "Save instructions" })).toBeDisabled();
+    await expect.element(screen.getByLabelText("Project instructions")).not.toBeInTheDocument();
+    await expect.element(screen.getByLabelText("Pinned context label")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(updateProject).not.toHaveBeenCalled();
+
+    // Loading state renders a status placeholder instead of fake empty 0 / 32,000 inputs.
+    vi.mocked(useEnvironmentQuery).mockReturnValue(
+      makeQuery({
+        data: null,
+        dataUpdatedAt: 0,
+        error: null,
+        isPending: true,
+        isSuccess: false,
+        refresh,
+      }),
+    );
+    await screen.rerender(<ProjectOrchestratorSettings members={[member]} />);
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("Loading project instructions and pinned context…");
+    await expect.element(screen.getByLabelText("Project instructions")).not.toBeInTheDocument();
   });
 
   it("filters legacy members, preserves saved instructions until refresh settles, and refreshes on failure", async () => {
@@ -346,7 +362,9 @@ describe("ProjectOrchestratorSettings", () => {
     );
 
     await expect.element(offlineSection.getByText("Offline")).toBeInTheDocument();
-    await expect.element(offlineSection.getByLabelText("Project instructions")).toBeDisabled();
+    await expect
+      .element(offlineSection.getByLabelText("Project instructions"))
+      .not.toBeInTheDocument();
 
     const onlineTextarea = onlineSection.getByLabelText("Project instructions");
     await expect.element(onlineTextarea).toBeEnabled();
@@ -400,5 +418,79 @@ describe("ProjectOrchestratorSettings", () => {
     nativeSetter?.call(textareaEl, "x".repeat(PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH));
     textareaEl.dispatchEvent(new Event("input", { bubbles: true }));
     await expect.element(addButton).toBeEnabled();
+  });
+
+  it("shows a limit notice at 32 pinned entries, auto-saves instructions on blur, and supports keyboard submit", async () => {
+    setupDefaults();
+    const refresh = vi.fn();
+    const updateProject = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useOrchestrationCommand).mockReturnValue(updateProject as never);
+    vi.mocked(useServerConfigs).mockReturnValue(new Map([[capableEnv, makeConfig(true)]]));
+
+    const fullPinned: ProjectPinnedContextEntry[] = Array.from(
+      { length: PROJECT_PINNED_CONTEXT_MAX },
+      (_, index) => ({
+        id: `pin-${index}`,
+        kind: "note" as const,
+        label: `Note ${index}`,
+        value: `Body ${index}`,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    vi.mocked(useEnvironmentQuery).mockReturnValue(
+      makeQuery({ data: { instructions: null, pinnedContext: fullPinned }, refresh }),
+    );
+
+    const member = makeMember(capableEnv, "proj-kb");
+    await using screen = await render(
+      <>
+        <ProjectOrchestratorSettings members={[member]} />
+        <button type="button">Outside focus target</button>
+      </>,
+    );
+
+    // Search anchor id is wired from useSearchableSetting().
+    expect(screen.container.querySelector("#project-orchestrator")).not.toBeNull();
+
+    // At 32/32 pinned entries, a clear limit notice replaces the composer form.
+    await expect.element(screen.getByTestId("pinned-context-limit-notice")).toBeInTheDocument();
+    await expect.element(screen.getByLabelText("Pinned context label")).not.toBeInTheDocument();
+
+    // Dirty instructions auto-save on blur (e.g. Escape closing modal).
+    const textarea = screen.getByLabelText("Project instructions");
+    await userEvent.type(textarea, "Auto-saved on blur");
+    await userEvent.click(screen.getByRole("button", { name: "Outside focus target" }));
+    expect(updateProject).toHaveBeenCalledExactlyOnceWith({
+      environmentId: capableEnv,
+      input: { projectId: member.id, instructions: "Auto-saved on blur" },
+    });
+
+    // Mod+Enter submits pinned Note textarea when below the limit.
+    vi.mocked(useEnvironmentQuery).mockReturnValue(
+      makeQuery({ data: { instructions: "Auto-saved on blur", pinnedContext: [] }, refresh }),
+    );
+    await screen.rerender(
+      <>
+        <ProjectOrchestratorSettings members={[member]} />
+        <button type="button">Outside focus target</button>
+      </>,
+    );
+    await userEvent.type(screen.getByLabelText("Pinned context label"), "Quick note");
+    await userEvent.type(screen.getByLabelText("Pinned context value"), "Ship cleanly");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    expect(updateProject).toHaveBeenCalledTimes(2);
+    expect(updateProject).toHaveBeenLastCalledWith({
+      environmentId: capableEnv,
+      input: {
+        projectId: member.id,
+        pinnedContext: [
+          expect.objectContaining({
+            kind: "note",
+            label: "Quick note",
+            value: "Ship cleanly",
+          }),
+        ],
+      },
+    });
   });
 });

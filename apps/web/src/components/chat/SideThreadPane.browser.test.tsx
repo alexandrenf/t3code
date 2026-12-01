@@ -64,6 +64,9 @@ describe("SideThreadPane worker detachment", () => {
       .element(screen.getByRole("heading", { name: "Explore: investigate worker" }))
       .toBeInTheDocument();
 
+    const muteButton = screen.getByRole("button", { name: "Mute orchestrator updates" });
+    await expect.element(muteButton).toHaveAttribute("aria-pressed", "false");
+
     await userEvent.click(screen.getByRole("button", { name: "Detach from Orchestrator" }));
 
     expect(updateMetadata).toHaveBeenCalledExactlyOnceWith({
@@ -71,5 +74,48 @@ describe("SideThreadPane worker detachment", () => {
       input: { threadId: workerId, managedByThreadId: null },
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes aria-pressed when muted and uses aria-disabled without blocking focus when read-only", async () => {
+    const worker = makeThreadFixture({
+      id: workerId,
+      environmentId: envId,
+      title: "Muted worker",
+      managedByThreadId: orchId,
+      orchestratorMuted: true,
+    });
+    vi.mocked(useQuietThreadShell).mockReturnValue(worker);
+    vi.mocked(useQuietThreadProjection).mockReturnValue(null);
+    vi.mocked(useEnvironmentShellStatus).mockReturnValue("live");
+    vi.mocked(useEnvironmentScope).mockReturnValue(false);
+    vi.mocked(useEnvironmentThread).mockReturnValue({
+      status: "empty",
+      data: { _tag: "None" },
+      error: { _tag: "None" },
+    } as never);
+
+    const updateMetadata = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useAtomCommand).mockReturnValue(updateMetadata as never);
+
+    await using screen = await render(
+      <SideThreadPane
+        parentRef={parentRef}
+        surface={{ id: "thread:worker-1", kind: "thread", threadId: workerId }}
+        parentPanel={{ hostRef: parentRef, openToolDiff: vi.fn(), runShellCommand: vi.fn() }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const unmuteButton = screen.getByRole("button", { name: "Unmute orchestrator updates" });
+    const detachButton = screen.getByRole("button", { name: "Detach from Orchestrator" });
+    await expect.element(unmuteButton).toHaveAttribute("aria-pressed", "true");
+    await expect.element(unmuteButton).toHaveAttribute("aria-disabled", "true");
+    await expect.element(unmuteButton).not.toHaveAttribute("disabled");
+    await expect.element(detachButton).toHaveAttribute("aria-disabled", "true");
+    await expect.element(detachButton).not.toHaveAttribute("disabled");
+
+    await userEvent.click(unmuteButton, { force: true });
+    await userEvent.click(detachButton, { force: true });
+    expect(updateMetadata).not.toHaveBeenCalled();
   });
 });

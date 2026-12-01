@@ -315,6 +315,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("name icon emoji image checkout remove delete")],
   },
   {
+    id: "project-orchestrator",
+    title: msg("Project Orchestrator & Instructions"),
+    to: "/settings/projects",
+    searchTerms: [
+      msg("orchestrator project instructions pinned context workers guidelines notes files urls"),
+    ],
+  },
+  {
     id: "default-model",
     title: msg("Default model"),
     to: "/settings/threads",

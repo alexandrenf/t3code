@@ -269,17 +269,22 @@ export default function SideThreadPane(props: {
               <Button
                 variant="ghost"
                 size="icon-xs"
+                aria-pressed={isWorkerMuted}
                 aria-label={
                   isWorkerMuted
                     ? gt("Unmute orchestrator updates")
                     : gt("Mute orchestrator updates")
                 }
-                disabled={!canOperate || updatingWorker}
+                aria-disabled={!canOperate || updatingWorker || undefined}
                 onClick={() => void toggleWorkerMuted()}
               />
             }
             label={
-              isWorkerMuted ? gt("Unmute orchestrator updates") : gt("Mute orchestrator updates")
+              !canOperate
+                ? gt("Read-only session: cannot change orchestrator updates.")
+                : isWorkerMuted
+                  ? gt("Unmute orchestrator updates")
+                  : gt("Mute orchestrator updates")
             }
             side="bottom"
           >
@@ -291,11 +296,15 @@ export default function SideThreadPane(props: {
                 variant="ghost"
                 size="icon-xs"
                 aria-label={gt("Detach from Orchestrator")}
-                disabled={!canOperate || updatingWorker}
+                aria-disabled={!canOperate || updatingWorker || undefined}
                 onClick={() => void detachWorker()}
               />
             }
-            label={gt("Detach from Orchestrator")}
+            label={
+              !canOperate
+                ? gt("Read-only session: cannot detach from Orchestrator.")
+                : gt("Detach from Orchestrator")
+            }
             side="bottom"
           >
             <UnlinkIcon />

@@ -182,8 +182,19 @@ function wrapChunkedTag(
   }));
 }
 
+const PROJECT_CONTEXT_CLOSING_TAG =
+  /<\/(project_instructions|project_pinned_context|t3_project_)/gi;
+
+function escapeProjectContextClosingTags(value: string): string {
+  return value.replaceAll(PROJECT_CONTEXT_CLOSING_TAG, "<\\/$1");
+}
+
 function sanitizePinnedLabel(label: string): string {
-  const cleaned = label.replaceAll(LINE_BREAKING, " ").replaceAll(/\s+/g, " ").trim();
+  const cleaned = label
+    .replaceAll(LINE_BREAKING, " ")
+    .replaceAll(/[<>]/g, "")
+    .replaceAll(/\s+/g, " ")
+    .trim();
   return cleaned.length > 0 ? cleaned : "context";
 }
 
@@ -206,7 +217,7 @@ export function formatProjectContextChunks(
       ...wrapChunkedTag(
         "t3_project_instructions",
         tag,
-        splitUtf8Text(trimmedInstructions, bodyBudget),
+        splitUtf8Text(escapeProjectContextClosingTags(trimmedInstructions), bodyBudget),
       ),
     );
   }
@@ -215,7 +226,8 @@ export function formatProjectContextChunks(
     const wrapperOverhead = byteLength(`<${tag} part="999/999">\n\n</${tag}>`);
     const bodyBudget = Math.max(64, maxBytes - wrapperOverhead);
     const formattedEntries = pinnedContext.map(
-      (entry) => `- [${entry.kind}] ${sanitizePinnedLabel(entry.label)}: ${entry.value.trim()}`,
+      (entry) =>
+        `- [${entry.kind}] ${sanitizePinnedLabel(entry.label)}: ${escapeProjectContextClosingTags(entry.value.trim())}`,
     );
     const bodies: Array<string> = [];
     let current = "";

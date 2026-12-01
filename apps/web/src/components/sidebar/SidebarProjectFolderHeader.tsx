@@ -159,28 +159,44 @@ export const SidebarProjectOrchestratorRow = memo(function SidebarProjectOrchest
   const canOperate = useEnvironmentScope(props.targetEnvironmentId, AuthOrchestrationOperateScope);
   const disabled = !props.hasExistingOrchestrator && !canOperate;
   const rowId = `orchestrator:${props.group.projectKey}`;
+  const button = (
+    <button
+      type="button"
+      data-sidebar-row={rowId}
+      data-sidebar-parent={props.navigationParent}
+      aria-label={gt("Open Orchestrator for {project}", { project: props.group.displayName })}
+      aria-current={props.isActive ? "page" : undefined}
+      aria-disabled={disabled || undefined}
+      onClick={() => {
+        if (!disabled) props.onOpen(props.group);
+      }}
+      className={cn(
+        "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md pe-2.5 ps-9 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+        props.isActive
+          ? "bg-sidebar-row-active font-medium text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+          : cn(
+              "text-sidebar-muted-foreground",
+              !disabled && "hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+            ),
+      )}
+    >
+      <LayersIcon aria-hidden className="size-3.5 shrink-0 text-primary/80" />
+      <span className="min-w-0 flex-1 truncate font-medium">
+        <T>Orchestrator</T>
+      </span>
+    </button>
+  );
   return (
     <li data-testid="sidebar-project-orchestrator" className="list-none">
-      <button
-        type="button"
-        data-sidebar-row={rowId}
-        data-sidebar-parent={props.navigationParent}
-        aria-label={gt("Open Orchestrator for {project}", { project: props.group.displayName })}
-        aria-current={props.isActive ? "page" : undefined}
-        disabled={disabled}
-        onClick={() => props.onOpen(props.group)}
-        className={cn(
-          "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md pe-2.5 ps-9 text-left text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-50",
-          props.isActive
-            ? "bg-sidebar-row-active font-medium text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-            : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-        )}
-      >
-        <LayersIcon aria-hidden className="size-3.5 shrink-0 text-primary/80" />
-        <span className="min-w-0 flex-1 truncate font-medium">
-          <T>Orchestrator</T>
-        </span>
-      </button>
+      {disabled ? (
+        <SharedTooltipTrigger
+          render={button}
+          label={gt("Read-only session: cannot start Project Orchestrator.")}
+          side="right"
+        />
+      ) : (
+        button
+      )}
     </li>
   );
 });

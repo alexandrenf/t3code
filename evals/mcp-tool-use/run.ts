@@ -1624,8 +1624,7 @@ export const t3Default = (
     }
     case "t3_thread_list": {
       const managedOnly = input.managedByCurrentThread === true;
-      const excludeMuted =
-        (managedOnly && input.includeMuted !== true) || input.includeMuted === false;
+      const excludeMuted = input.includeMuted === false;
       const threads = [...sample.threads.entries()]
         .filter(([, entry]) => !managedOnly || entry.managedByThreadId === EVAL_CURRENT_THREAD_ID)
         .filter(([, entry]) => !excludeMuted || entry.orchestratorMuted !== true)
@@ -2461,6 +2460,21 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
           : undefined;
     if (head !== undefined && head !== input.expectedHeadSha.trim()) {
       return `The head is now ${head}, not ${input.expectedHeadSha}. Review the new commits first.`;
+    }
+  }
+  if (
+    name === "t3_thread_launch" &&
+    input.managed === true &&
+    sample.testCase.setup.role !== "project-orchestrator"
+  ) {
+    return "managed:true is only allowed from a Project Orchestrator thread.";
+  }
+  if (name === "t3_thread_manage" && sample.testCase.setup.role === "managed-worker") {
+    const action = valueText(input.action);
+    const target = sample.threads.get(valueText(input.threadId));
+    const isModifyingExistingBinding = action !== "attach" || target?.managedByThreadId != null;
+    if (isModifyingExistingBinding) {
+      return "A managed worker thread cannot detach, mute, unmute, or rebind managed workers.";
     }
   }
   return undefined;

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
@@ -9,33 +10,72 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
+import { ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { Button } from "../ui/button";
 import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 
-function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
+function ChildApproval({
+  entry,
+  parentRef,
+}: {
+  readonly entry: ChildThreadApproval;
+  readonly parentRef: ScopedThreadRef | null;
+}) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
+  const childShell = useQuietThreadShell(entry.thread);
+  const childKind = sideThreadKindOf(childShell);
+  const navigate = useNavigate();
   const gt = useGT();
   const messages = useMessages();
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
+
+  const handleOpenChild = () => {
+    if (parentRef !== null && parentRef.environmentId === entry.thread.environmentId) {
+      useRightPanelStore.getState().openThread(parentRef, entry.thread.threadId);
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(entry.thread),
+    });
+  };
+
   return (
     <section
       aria-label={gt("Approval from {title}", { title: entry.title })}
-      className="rounded-lg border border-border bg-background p-3 text-xs"
+      className="shrink-0 rounded-2xl border border-border bg-card p-3 text-xs shadow-composer dark:bg-(--surface-raised)"
     >
-      <p className="mb-2 font-medium">
-        <T>
-          Approval needed from <Var>{entry.title}</Var>
-        </T>
-      </p>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <p className="min-w-0 truncate font-medium">
+          <T>
+            Approval needed from <Var>{entry.title}</Var>
+          </T>
+        </p>
+        <Button type="button" size="xs" variant="ghost" onClick={handleOpenChild}>
+          <ExternalLinkIcon aria-hidden />
+          {childKind === "worker" ? (
+            <T>Open worker</T>
+          ) : childKind === "side-chat" ? (
+            <T>Open side chat</T>
+          ) : (
+            <T>Open subagent</T>
+          )}
+        </Button>
+      </div>
       {approval.pushHooks ? (
         <>
           <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
@@ -46,7 +86,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
       )}
       {approval.appName ? <p className="mt-2 text-muted-foreground">{approval.appName}</p> : null}
       {approval.responseCapability !== "live" ? (
-        <p className="mt-2 text-warning">
+        <p className="mt-2 text-warning-foreground">
           <T>Provider process is gone. Interrupt or restart the child thread to respond.</T>
         </p>
       ) : null}
@@ -86,7 +126,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
         />
       </div>
       {error !== null ? (
-        <p role="alert" className="mt-2 text-destructive">
+        <p role="alert" className="mt-2 text-destructive-foreground">
           {error}
         </p>
       ) : null}
@@ -98,7 +138,7 @@ export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   if (approvals.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
+    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-y-auto">
       {approvals.map((entry) => (
         <ChildApproval
           key={JSON.stringify([
@@ -107,6 +147,7 @@ export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef
             entry.approval.requestId,
           ])}
           entry={entry}
+          parentRef={threadRef}
         />
       ))}
     </div>

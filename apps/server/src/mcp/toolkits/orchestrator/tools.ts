@@ -285,7 +285,7 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 const ThreadManageTool = Tool.make("t3_thread_manage", {
   description:
-    "Attach/detach a worker thread to an orchestrator, or mute/unmute its wakes. `orchestratorThreadId` defaults to this thread.",
+    "Attach/detach a worker thread to an orchestrator, or mute/unmute its wakes. `orchestratorThreadId` defaults to this thread. Not callable by managed workers to detach, mute, unmute, or rebind.",
   parameters: OrchestratorMcpThreadManageInput,
   success: OrchestratorMcpThreadManageResult,
   failure: OrchestratorMcpFailure,

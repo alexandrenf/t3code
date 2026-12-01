@@ -17,6 +17,7 @@ import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
@@ -28,32 +29,11 @@ import { useThreadShell, useThreadShells } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  deriveOrchestratorWorkerStripModel,
-  type OrchestratorWorkerPillStatus,
-} from "./orchestratorWorkerStrip.logic";
-import { workerStatusDotClassName } from "./OrchestratorWorkerStrip";
+import { deriveOrchestratorWorkerStripModel } from "./orchestratorWorkerStrip.logic";
+import { workerStatusDotClassName, workerStatusLabel } from "./OrchestratorWorkerStrip";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 
 type WorkersTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
-
-function workerStatusLabel(
-  status: OrchestratorWorkerPillStatus,
-  gt: ReturnType<typeof useGT>,
-): string {
-  switch (status) {
-    case "approval":
-      return gt("Needs approval");
-    case "input":
-      return gt("Needs input");
-    case "failed":
-      return gt("Failed", { $context: "worker thread status" });
-    case "working":
-      return gt("Working", { $context: "worker thread status" });
-    case "ready":
-      return gt("Ready", { $context: "worker thread status" });
-  }
-}
 
 export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>) {
   const target = route.params;
@@ -69,7 +49,16 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
-  const [busyWorkerId, setBusyWorkerId] = useState<ThreadId | null>(null);
+  const [busyActions, setBusyActions] = useState<Readonly<Record<string, "mute" | "detach">>>({});
+
+  const clearBusyWorker = (workerId: ThreadId) => {
+    setBusyActions((current) => {
+      if (!(workerId in current)) return current;
+      const next: Record<string, "mute" | "detach"> = { ...current };
+      delete next[workerId];
+      return next;
+    });
+  };
 
   const openWorker = (worker: EnvironmentThreadShell) => {
     void Haptics.selectionAsync();
@@ -102,15 +91,15 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
   };
 
   const toggleMute = (worker: EnvironmentThreadShell) => {
-    if (!canOperate || busyWorkerId !== null) return;
+    if (!canOperate || busyActions[worker.id] !== undefined) return;
     void Haptics.selectionAsync();
-    setBusyWorkerId(worker.id);
+    setBusyActions((current) => ({ ...current, [worker.id]: "mute" }));
     const nextMuted = worker.orchestratorMuted !== true;
     void updateMetadata({
       environmentId: worker.environmentId,
       input: { threadId: worker.id, orchestratorMuted: nextMuted },
     }).then((result) => {
-      setBusyWorkerId((current) => (current === worker.id ? null : current));
+      clearBusyWorker(worker.id);
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
@@ -126,28 +115,40 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
   };
 
   const detachWorker = (worker: EnvironmentThreadShell) => {
-    if (!canOperate || busyWorkerId !== null) return;
-    void Haptics.selectionAsync();
-    setBusyWorkerId(worker.id);
-    void updateMetadata({
-      environmentId: worker.environmentId,
-      input: { threadId: worker.id, managedByThreadId: null },
-    }).then((result) => {
-      setBusyWorkerId((current) => (current === worker.id ? null : current));
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        Dialog.alert(
-          gt("Could not detach from Orchestrator"),
-          error instanceof Error
-            ? (errorDisplayMessage(error, m) ?? error.message)
-            : gt("Try again."),
-        );
-      }
+    if (!canOperate || busyActions[worker.id] !== undefined) return;
+    Dialog.confirm({
+      title: gt("Detach from Orchestrator?"),
+      message: gt(
+        "“{title}” will become a standalone thread and stop reporting status to the orchestrator.",
+        { title: worker.title },
+      ),
+      confirmText: gt("Detach"),
+      destructive: true,
+      onConfirm: () => {
+        void Haptics.selectionAsync();
+        setBusyActions((current) => ({ ...current, [worker.id]: "detach" }));
+        void updateMetadata({
+          environmentId: worker.environmentId,
+          input: { threadId: worker.id, managedByThreadId: null },
+        }).then((result) => {
+          clearBusyWorker(worker.id);
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            const error = squashAtomCommandFailure(result);
+            Dialog.alert(
+              gt("Could not detach from Orchestrator"),
+              error instanceof Error
+                ? (errorDisplayMessage(error, m) ?? error.message)
+                : gt("Try again."),
+            );
+          }
+        });
+      },
     });
   };
 
   const content = (
     <ScrollView
+      keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
       className="flex-1"
       contentInsetAdjustmentBehavior="automatic"
@@ -160,14 +161,23 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
         </Text>
       ) : (
         model.workers.map(({ worker, status, muted }) => {
-          const isBusy = busyWorkerId === worker.id;
+          const busyAction = busyActions[worker.id];
+          const isBusy = busyAction !== undefined;
+          const statusText = workerStatusLabel(status, gt);
           return (
             <View key={worker.id} className="gap-2.5 border-b border-border py-3.5">
               <Pressable
                 accessibilityRole="link"
-                accessibilityLabel={gt("Inspect worker {title}", { title: worker.title })}
+                accessibilityLabel={[
+                  gt("Inspect worker {title}", { title: worker.title }),
+                  statusText,
+                  muted ? gt("Muted", { $context: "worker updates muted" }) : null,
+                  worker.branch ?? null,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
                 onPress={() => openWorker(worker)}
-                className="flex-row items-start gap-2.5 active:opacity-70"
+                className="min-h-11 flex-row items-start gap-2.5 active:opacity-70"
               >
                 <View
                   className={cn(
@@ -184,7 +194,7 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                       {worker.title}
                     </Text>
                     {muted ? (
-                      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-1.5 py-0.5">
+                      <View className="shrink-0 flex-row items-center gap-1 rounded-full border border-border-subtle bg-subtle px-1.5 py-0.5">
                         <SymbolView
                           name="eye.slash"
                           size={10}
@@ -199,7 +209,7 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                   </View>
                   <View className="flex-row items-center gap-2">
                     <Text className="shrink-0 text-xs text-foreground-muted" numberOfLines={1}>
-                      {workerStatusLabel(status, gt)}
+                      {statusText}
                     </Text>
                     {worker.branch ? (
                       <Text
@@ -214,7 +224,7 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                 </View>
               </Pressable>
               {canOperate ? (
-                <View className="flex-row items-center gap-1.5 pl-5">
+                <View className="flex-row items-center gap-2.5 pl-5">
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={
@@ -222,10 +232,14 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                         ? gt("Unmute {title}", { title: worker.title })
                         : gt("Mute {title}", { title: worker.title })
                     }
+                    accessibilityState={{ disabled: isBusy, busy: busyAction === "mute" }}
                     disabled={isBusy}
                     onPress={() => toggleMute(worker)}
-                    className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1.5 active:opacity-70 disabled:opacity-50"
+                    className="min-h-11 shrink-0 flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 active:opacity-70 disabled:opacity-50"
                   >
+                    {busyAction === "mute" ? (
+                      <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                    ) : null}
                     <Text
                       className="text-xs font-t3-medium text-foreground-secondary"
                       numberOfLines={1}
@@ -238,10 +252,17 @@ export function ProjectWorkersSheet({ route }: StaticScreenProps<WorkersTarget>)
                     accessibilityLabel={gt("Detach {title} from Orchestrator", {
                       title: worker.title,
                     })}
+                    accessibilityState={{ disabled: isBusy, busy: busyAction === "detach" }}
                     disabled={isBusy}
                     onPress={() => detachWorker(worker)}
-                    className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1.5 active:opacity-70 disabled:opacity-50"
+                    className="min-h-11 shrink-0 flex-row items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 active:opacity-70 disabled:opacity-50"
                   >
+                    {busyAction === "detach" ? (
+                      <AppActivityIndicator
+                        size="small"
+                        colorClassName="accent-danger-foreground"
+                      />
+                    ) : null}
                     <Text
                       className="text-xs font-t3-medium text-danger-foreground"
                       numberOfLines={1}

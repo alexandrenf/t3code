@@ -123,6 +123,16 @@ describe("ChildThreadQuestions", () => {
 
     await using screen = await render(<ChildThreadQuestions threadRef={parentRef} />);
 
+    // Option buttons expose aria-pressed and render option.description cleanly.
+    const workerCard = screen.getByTestId(
+      `child-thread-question-${workerEntry.userInput.requestId}`,
+    );
+    const optionButton = workerCard.getByRole("button", { name: /Yes/ });
+    await expect.element(optionButton).toHaveAttribute("aria-pressed", "false");
+    await expect.element(optionButton.getByText("Proceed")).toBeVisible();
+    await userEvent.click(optionButton);
+    await expect.element(optionButton).toHaveAttribute("aria-pressed", "true");
+
     // Open labels match each child kind.
     const openWorker = screen.getByRole("button", { name: "Open worker" });
     const openSideChat = screen.getByRole("button", { name: "Open side chat" });

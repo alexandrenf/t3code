@@ -107,6 +107,17 @@ describe("searchSettings", () => {
     });
   });
 
+  it("finds Project Orchestrator & Instructions by orchestrator, project instructions, and pinned context", () => {
+    for (const query of ["orchestrator", "project instructions", "pinned context"]) {
+      expect(searchSettings(query)).toContainEqual(
+        expect.objectContaining({
+          id: "project-orchestrator",
+          to: "/settings/projects",
+        }),
+      );
+    }
+  });
+
   it("matches normalized title substrings", () => {
     expect(searchSettings("  WORD   WRAP  ", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("glass").map((item) => item.id)).toEqual(["setting-glass-opacity"]);

@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 type SessionResult = AsyncResult.AsyncResult<AuthSessionState, Error>;
 const sessionAtoms = vi.hoisted(() => new Map<EnvironmentId, Atom.Writable<SessionResult>>());
@@ -90,16 +91,21 @@ describe("SidebarProjectOrchestratorRow", () => {
     );
 
     const button = screen.getByRole("button", { name: "Open Orchestrator for Demo Project" });
-    await expect.element(button).toBeDisabled();
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
+    await expect.element(button).not.toHaveAttribute("disabled");
+    await userEvent.click(button, { force: true });
+    expect(onOpen).not.toHaveBeenCalled();
 
     await act(() => {
       appAtomRegistry.set(sessionAtom, makeSession([AuthOrchestrationOperateScope]));
     });
-    await expect.element(button).toBeEnabled();
+    await expect.element(button).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(button);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(group);
 
     await act(() => {
       appAtomRegistry.set(sessionAtom, makeSession([]));
     });
-    await expect.element(button).toBeDisabled();
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
   });
 });

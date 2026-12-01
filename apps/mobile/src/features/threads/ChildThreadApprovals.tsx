@@ -62,6 +62,8 @@ import { PendingApprovalCard } from "./PendingApprovalCard";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
+const OPEN_WORKER_HIT_SLOP = { top: 6, bottom: 6, left: 4, right: 4 } as const;
+
 function OpenWorkerButton(props: { readonly thread: ScopedThreadRef; readonly title: string }) {
   const gt = useGT();
   const openLinkedThread = useOpenLinkedThread();
@@ -69,6 +71,7 @@ function OpenWorkerButton(props: { readonly thread: ScopedThreadRef; readonly ti
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={gt("Open worker {title}", { title: props.title })}
+      hitSlop={OPEN_WORKER_HIT_SLOP}
       onPress={() => {
         Keyboard.dismiss();
         openLinkedThread({
@@ -76,7 +79,7 @@ function OpenWorkerButton(props: { readonly thread: ScopedThreadRef; readonly ti
           threadId: String(props.thread.threadId),
         });
       }}
-      className="flex-row items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70"
+      className="min-h-9 shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 active:opacity-70"
     >
       <AppText className="text-xs font-t3-medium text-foreground-secondary">
         <T>Open worker</T>

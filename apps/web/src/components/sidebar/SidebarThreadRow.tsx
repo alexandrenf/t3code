@@ -1105,11 +1105,17 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       </span>
     ) : null;
 
+  const isOrchestrator = props.isOrchestrator ?? isOrchestratorThread(thread);
+  const isNestedWorker = props.nestedUnderOrchestrator === true;
+  const isOrchestratorMuted = isManagedWorkerThread(thread) && thread.orchestratorMuted === true;
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: pendingSync ? gt("Pending") : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
+    isOrchestrator,
+    isOrchestratorMuted,
+    resolve: messages,
   });
 
   const title = isRenaming ? (
@@ -1254,15 +1260,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
-  const isOrchestrator = props.isOrchestrator ?? isOrchestratorThread(thread);
-  const isNestedWorker = props.nestedUnderOrchestrator === true;
-  const isOrchestratorMuted = isManagedWorkerThread(thread) && thread.orchestratorMuted === true;
   const orchestratorIndicator = isOrchestrator ? (
     <SharedTooltipTrigger
       render={
         <span
-          role="img"
-          aria-label={gt("Project Orchestrator")}
+          aria-hidden="true"
           data-testid={`sidebar-orchestrator-indicator-${thread.id}`}
           className="inline-flex shrink-0 items-center text-primary/80"
         />
@@ -1280,8 +1282,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     <SharedTooltipTrigger
       render={
         <span
-          role="img"
-          aria-label={gt("Orchestrator updates muted")}
+          aria-hidden="true"
           data-testid={`sidebar-muted-indicator-${thread.id}`}
           className="inline-flex shrink-0 items-center text-muted-foreground/75"
         />
@@ -1419,11 +1420,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                 // Lines titles up with the folder name, past its chevron and icon.
                 inFolder &&
                   (isNestedWorker
-                    ? "ps-12 before:absolute before:inset-y-1.5 before:left-9 before:w-px before:bg-sidebar-border/80"
+                    ? "ps-12 before:absolute before:inset-y-1.5 before:start-9 before:w-px before:bg-sidebar-border/80"
                     : "ps-9"),
                 !inFolder &&
                   isNestedWorker &&
-                  "ps-6 before:absolute before:inset-y-1.5 before:left-3.5 before:w-px before:bg-sidebar-border/80",
+                  "ps-6 before:absolute before:inset-y-1.5 before:start-3.5 before:w-px before:bg-sidebar-border/80",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -1617,7 +1618,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         "list-none py-0.5 [content-visibility:auto] [contain-intrinsic-size:auto_78px]",
         metaLineEmpty && "[contain-intrinsic-size:auto_60px]",
         isNestedWorker &&
-          "relative ps-3 before:absolute before:inset-y-1.5 before:left-1 before:w-px before:bg-sidebar-border/80",
+          "relative ps-3 before:absolute before:inset-y-1.5 before:start-1 before:w-px before:bg-sidebar-border/80",
         sortable?.isDragging && "relative z-20",
       )}
     >
@@ -1876,6 +1877,9 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     statusLabel: null,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isRouteActive,
+    isOrchestrator: isOrchestratorThread(thread),
+    isOrchestratorMuted: isManagedWorkerThread(thread) && thread.orchestratorMuted === true,
+    resolve: messages,
   });
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   // Results only drag out as chat context; the row keeps its own listbox attributes.

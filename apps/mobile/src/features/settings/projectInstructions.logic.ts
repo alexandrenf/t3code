@@ -95,6 +95,34 @@ export function canAddProjectPinnedContext(input: {
   );
 }
 
+export function hasProjectInstructionsUnsavedChanges(input: {
+  readonly canEdit: boolean;
+  readonly instructionsDirty: boolean;
+  readonly newPinnedContextLabel: string;
+  readonly newPinnedContextValue: string;
+}): boolean {
+  if (!input.canEdit) return false;
+  return (
+    input.instructionsDirty ||
+    input.newPinnedContextLabel.trim().length > 0 ||
+    input.newPinnedContextValue.trim().length > 0
+  );
+}
+
+export type PinnedContextListState = "loading" | "error" | "empty" | "populated";
+
+export function resolvePinnedContextListState(input: {
+  readonly count: number;
+  readonly dataLoaded: boolean;
+  readonly isPending: boolean;
+  readonly error: string | null;
+}): PinnedContextListState {
+  if (input.count > 0) return "populated";
+  if (input.isPending && !input.dataLoaded) return "loading";
+  if (input.error !== null) return "error";
+  return input.dataLoaded ? "empty" : "loading";
+}
+
 export interface ProjectInstructionsDraft {
   readonly serverValue: string;
   readonly value: string;

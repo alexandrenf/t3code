@@ -3,12 +3,12 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-const persisted = vi.hoisted(() => ({ title: "" }));
+const persisted = vi.hoisted(() => ({ title: "", canOperate: true }));
 const openMenu = vi.hoisted(() => vi.fn());
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useEnvironmentScope: () => true,
-  readEnvironmentScope: () => true,
+  useEnvironmentScope: () => persisted.canOperate,
+  readEnvironmentScope: () => persisted.canOperate,
 }));
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -23,6 +23,7 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 }));
 
 import { render, stubGlobal } from "../../../test/render";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ChatHeader } from "./ChatHeader";
 
 function header(title: string) {
@@ -105,7 +106,8 @@ it("keeps the Escape that cancels a rename from also reaching window shortcuts",
   expect(windowEscapes).toEqual([true]);
 });
 
-it("keeps managed-worker pill compact so Mute and Detach are not clipped at 375px", async () => {
+it("keeps managed-worker pill compact so it clears floating header controls at 375px and expands by breakpoint", async () => {
+  persisted.canOperate = true;
   const previousViewport = { width: window.innerWidth, height: window.innerHeight };
   await page.viewport(375, 667);
   await using _viewport = {
@@ -113,26 +115,109 @@ it("keeps managed-worker pill compact so Mute and Detach are not clipped at 375p
   };
 
   const envId = EnvironmentId.make("environment");
+  const renderWorkerHeader = (muted = false) => (
+    <SharedTooltipProvider>
+      <header data-chat-header="" className="flex w-full items-center overflow-hidden px-3">
+        <ChatHeader
+          activeThreadEnvironmentId={envId}
+          activeThreadId={ThreadId.make("worker-1")}
+          activeThreadTitle="Implement multi-checkout project orchestrator synchronization"
+          activeThreadManagedByThreadId={ThreadId.make("orch-1")}
+          activeThreadOrchestratorMuted={muted}
+          isServerThread
+          activeProject={{
+            environmentId: envId,
+            id: ProjectId.make("proj-1"),
+            title: "t3code-monorepo",
+            workspaceRoot: "/projects/t3code-monorepo",
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            scripts: [],
+          }}
+          parentThreadLink={null}
+          onOpenThread={() => {}}
+          rightPanelOpen={false}
+          onNewThreadInProject={() => {}}
+        />
+      </header>
+    </SharedTooltipProvider>
+  );
+
+  await using screen = await render(renderWorkerHeader(false));
+
+  const pill = screen.getByTestId("chat-header-managed-worker-pill");
+  const muteButton = screen.getByRole("button", { name: "Mute orchestrator updates" });
+  const detachButton = screen.getByRole("button", { name: "Detach from Orchestrator" });
+
+  await expect.element(pill).toBeVisible();
+  await expect.element(muteButton).toHaveAttribute("aria-pressed", "false");
+  await expect.element(detachButton).toBeVisible();
+
+  // At 375px (< sm), pill compacts to icon-only so it stays left of the ~117px floating right-panel controls.
+  const compactLabel = pill.getByText("Orchestrator", { exact: true });
+  const fullLabel = pill.getByText("Managed by Orchestrator", { exact: true });
+  await expect.element(compactLabel).not.toBeVisible();
+  await expect.element(fullLabel).not.toBeVisible();
+
+  const headerRect = screen.getByRole("banner").element().getBoundingClientRect();
+  const detachRect = detachButton.element().getBoundingClientRect();
+  expect(detachRect.right).toBeLessThanOrEqual(headerRect.right - 117);
+
+  // Under a built-in theme, pill ghost buttons (data-slot="button") remain borderless/transparent.
+  expect(muteButton.element().getAttribute("data-slot")).toBe("button");
+  document.documentElement.dataset.themeId = "test-theme";
+  document.documentElement.style.setProperty("--toolbar-control", "rgb(12, 34, 56)");
+  document.documentElement.style.setProperty("--contrast-toolbar-border", "rgb(78, 90, 12)");
+  using _themeCleanup = {
+    [Symbol.dispose]: () => {
+      delete document.documentElement.dataset.themeId;
+      document.documentElement.style.removeProperty("--toolbar-control");
+      document.documentElement.style.removeProperty("--contrast-toolbar-border");
+    },
+  };
+  const muteStyle = getComputedStyle(muteButton.element());
+  expect(muteStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  expect(muteStyle.borderTopColor).toBe("rgba(0, 0, 0, 0)");
+
+  // At sm (640px), compact "Orchestrator" label appears; at md (768px), full label appears.
+  await page.viewport(640, 667);
+  await expect.element(compactLabel).toBeVisible();
+  await expect.element(fullLabel).not.toBeVisible();
+
+  await page.viewport(768, 667);
+  await expect.element(fullLabel).toBeVisible();
+
+  // Muted state sets aria-pressed="true", and read-only uses aria-disabled instead of native disabled.
+  persisted.canOperate = false;
+  await screen.rerender(renderWorkerHeader(true));
+  const unmuteButton = screen.getByRole("button", { name: "Unmute orchestrator updates" });
+  await expect.element(unmuteButton).toHaveAttribute("aria-pressed", "true");
+  await expect.element(unmuteButton).toHaveAttribute("aria-disabled", "true");
+  await expect.element(unmuteButton).not.toHaveAttribute("disabled");
+  await expect.element(detachButton).toHaveAttribute("aria-disabled", "true");
+  await expect.element(detachButton).not.toHaveAttribute("disabled");
+  persisted.canOperate = true;
+});
+
+it("hides the Orchestrator header badge below sm so narrow viewports keep the title readable", async () => {
+  persisted.canOperate = true;
+  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 667);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+  };
+
   await using screen = await render(
     <header className="flex w-full items-center overflow-hidden px-3">
       <ChatHeader
-        activeThreadEnvironmentId={envId}
-        activeThreadId={ThreadId.make("worker-1")}
-        activeThreadTitle="Implement multi-checkout project orchestrator synchronization"
-        activeThreadManagedByThreadId={ThreadId.make("orch-1")}
-        activeThreadOrchestratorMuted={false}
+        activeThreadEnvironmentId={EnvironmentId.make("environment")}
+        activeThreadId={ThreadId.make("orch-1")}
+        activeThreadTitle="Project Orchestrator"
+        activeThreadRole="orchestrator"
         isServerThread
-        activeProject={{
-          environmentId: envId,
-          id: ProjectId.make("proj-1"),
-          title: "t3code-monorepo",
-          workspaceRoot: "/projects/t3code-monorepo",
-          repositoryIdentity: null,
-          defaultModelSelection: null,
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:00.000Z",
-          scripts: [],
-        }}
+        activeProject={null}
         parentThreadLink={null}
         onOpenThread={() => {}}
         rightPanelOpen={false}
@@ -141,24 +226,9 @@ it("keeps managed-worker pill compact so Mute and Detach are not clipped at 375p
     </header>,
   );
 
-  const pill = screen.getByTestId("chat-header-managed-worker-pill");
-  const muteButton = screen.getByRole("button", { name: "Mute orchestrator updates" });
-  const detachButton = screen.getByRole("button", { name: "Detach from Orchestrator" });
+  const badge = screen.getByTestId("chat-header-orchestrator-badge");
+  await expect.element(badge).not.toBeVisible();
 
-  await expect.element(pill).toBeVisible();
-  await expect.element(muteButton).toBeVisible();
-  await expect.element(detachButton).toBeVisible();
-
-  // At 375px (< sm), the compact "Orchestrator" label is shown instead of "Managed by Orchestrator".
-  const compactLabel = pill.getByText("Orchestrator", { exact: true });
-  const fullLabel = pill.getByText("Managed by Orchestrator", { exact: true });
-  await expect.element(compactLabel).toBeVisible();
-  await expect.element(fullLabel).not.toBeVisible();
-
-  const headerRect = screen.getByRole("banner").element().getBoundingClientRect();
-  const muteRect = muteButton.element().getBoundingClientRect();
-  const detachRect = detachButton.element().getBoundingClientRect();
-
-  expect(muteRect.right).toBeLessThanOrEqual(headerRect.right + 1);
-  expect(detachRect.right).toBeLessThanOrEqual(headerRect.right + 1);
+  await page.viewport(640, 667);
+  await expect.element(badge).toBeVisible();
 });

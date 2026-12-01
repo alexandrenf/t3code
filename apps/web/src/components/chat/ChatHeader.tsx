@@ -315,7 +315,7 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        rightPanelOpen ? "pr-10" : "pr-32 sm:pr-28",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -391,7 +391,7 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+        <WorkspaceBreadcrumbItem current className="min-w-10 flex-1 gap-1.5">
           {renamingTitle !== null ? (
             <input
               autoFocus
@@ -451,10 +451,12 @@ export const ChatHeader = memo(function ChatHeader({
             </SharedTooltipTrigger>
           )}
           {renamingTitle === null && isOrchestrator ? (
-            <Badge variant="secondary" size="sm" data-testid="chat-header-orchestrator-badge">
-              <LayersIcon aria-hidden />
-              <T>Orchestrator</T>
-            </Badge>
+            <span className="hidden shrink-0 sm:inline-flex">
+              <Badge variant="outline" size="sm" data-testid="chat-header-orchestrator-badge">
+                <LayersIcon aria-hidden />
+                <T>Orchestrator</T>
+              </Badge>
+            </span>
           ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
@@ -477,15 +479,17 @@ export const ChatHeader = memo(function ChatHeader({
       </WorkspaceBreadcrumb>
       {renamingTitle === null && isManagedWorker && activeThreadManagedByThreadId ? (
         <div
+          data-chat-header-pill=""
           data-testid="chat-header-managed-worker-pill"
-          className="inline-flex min-w-0 max-w-full shrink-0 items-center gap-0.5 rounded-sm border border-border/70 bg-muted/40 ps-1.5 pe-0.5"
+          className="inline-flex min-w-0 max-w-full shrink items-center gap-0.5 rounded-(--control-radius) border border-border/70 bg-muted/40 ps-1.5 pe-0.5"
         >
           <SharedTooltipTrigger
             render={
               <button
                 type="button"
+                aria-label={gt("Open Project Orchestrator")}
                 onClick={() => onOpenThread(activeThreadManagedByThreadId)}
-                className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:h-5"
               />
             }
             label={
@@ -495,10 +499,10 @@ export const ChatHeader = memo(function ChatHeader({
             }
           >
             <LayersIcon aria-hidden className="size-3 shrink-0" />
-            <span className="hidden truncate sm:inline">
+            <span className="hidden truncate md:inline">
               <T>Managed by Orchestrator</T>
             </span>
-            <span className="truncate sm:hidden">
+            <span className="hidden truncate sm:inline md:hidden">
               <T>Orchestrator</T>
             </span>
           </SharedTooltipTrigger>
@@ -508,7 +512,8 @@ export const ChatHeader = memo(function ChatHeader({
                 type="button"
                 variant="ghost-muted"
                 size="icon-xs"
-                disabled={!canOperateThread || updatingOrchestratorState}
+                aria-pressed={isOrchestratorMuted}
+                aria-disabled={!canOperateThread || updatingOrchestratorState || undefined}
                 aria-label={
                   isOrchestratorMuted
                     ? gt("Unmute orchestrator updates")
@@ -518,7 +523,11 @@ export const ChatHeader = memo(function ChatHeader({
               />
             }
             label={
-              isOrchestratorMuted ? (
+              !canOperateThread ? (
+                <>
+                  <T>Read-only session: cannot change orchestrator updates.</T>
+                </>
+              ) : isOrchestratorMuted ? (
                 <>
                   <T>Unmute orchestrator updates</T>
                 </>
@@ -537,15 +546,21 @@ export const ChatHeader = memo(function ChatHeader({
                 type="button"
                 variant="ghost-muted"
                 size="icon-xs"
-                disabled={!canOperateThread || updatingOrchestratorState}
+                aria-disabled={!canOperateThread || updatingOrchestratorState || undefined}
                 aria-label={gt("Detach from Orchestrator")}
                 onClick={() => void detachWorker()}
               />
             }
             label={
-              <>
-                <T>Detach from Orchestrator</T>
-              </>
+              !canOperateThread ? (
+                <>
+                  <T>Read-only session: cannot detach from Orchestrator.</T>
+                </>
+              ) : (
+                <>
+                  <T>Detach from Orchestrator</T>
+                </>
+              )
             }
           >
             <UnlinkIcon aria-hidden />

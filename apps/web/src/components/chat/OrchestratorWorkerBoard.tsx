@@ -22,7 +22,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadShells } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentScope } from "../../state/session";
@@ -74,6 +74,11 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
     };
   }, [orchestratorKey]);
 
+  const activeRightPanelThreadId = useRightPanelStore((state) => {
+    const surface = selectActiveRightPanelSurface(state.byThreadKey, orchestratorRef);
+    return surface?.kind === "thread" ? surface.threadId : null;
+  });
+
   const workers = sortOrchestratorWorkersForBoard(getOrchestratorWorkers(threads, orchestratorRef));
   const counts = summarizeOrchestratorWorkers(workers);
   const summaryItems = buildOrchestratorSummaryItems(counts);
@@ -90,6 +95,21 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
         return gt("{count} failed", { count });
       case "ready":
         return gt("{count} ready", { count });
+    }
+  };
+
+  const workerStatusLabel = (status: OrchestratorWorkerChipStatus): string => {
+    switch (status) {
+      case "approval":
+        return gt("Needs approval");
+      case "input":
+        return gt("Needs input");
+      case "failed":
+        return gt("Failed");
+      case "working":
+        return gt("Working");
+      case "ready":
+        return gt("Ready");
     }
   };
 
@@ -143,7 +163,7 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
     <section
       aria-label={gt("Orchestrator workers")}
       data-testid="orchestrator-worker-board"
-      className="flex shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/20 px-4 py-2 text-xs"
+      className="flex shrink-0 flex-col gap-2 border-b border-border/70 bg-card/50 py-2 pl-(--workspace-gutter-start) pr-(--workspace-gutter-end) text-xs dark:bg-card/40"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
@@ -163,23 +183,30 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {onOpenProjectInstructions ? (
             <Button type="button" size="xs" variant="ghost" onClick={onOpenProjectInstructions}>
               <FileTextIcon aria-hidden />
               <T>Project instructions</T>
             </Button>
           ) : null}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={!canOperate || isStartingFresh}
-            onClick={() => void handleFreshSession()}
-          >
-            <RotateCcwIcon aria-hidden />
-            {isStartingFresh ? <T>Starting…</T> : <T>Fresh session</T>}
-          </Button>
+          <SharedTooltipTrigger
+            disabled={canOperate}
+            render={
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isStartingFresh}
+                aria-disabled={!canOperate || undefined}
+                onClick={() => void handleFreshSession()}
+              >
+                <RotateCcwIcon aria-hidden />
+                {isStartingFresh ? <T>Starting…</T> : <T>Fresh session</T>}
+              </Button>
+            }
+            label={gt("Read-only session: cannot start a fresh Orchestrator session.")}
+          />
         </div>
       </div>
       {workers.length > 0 ? (
@@ -187,22 +214,36 @@ export const OrchestratorWorkerBoard = memo(function OrchestratorWorkerBoard(pro
           {workers.map((worker) => {
             const chipStatus = resolveOrchestratorWorkerChipStatus(worker);
             const muted = worker.orchestratorMuted === true;
+            const isOpen = activeRightPanelThreadId === worker.id;
+            const statusText = workerStatusLabel(chipStatus);
+            const chipDescription = muted
+              ? gt("{title}: {status}, muted from orchestrator", {
+                  title: worker.title,
+                  status: statusText,
+                })
+              : gt("{title}: {status}", {
+                  title: worker.title,
+                  status: statusText,
+                });
             return (
               <SharedTooltipTrigger
                 key={worker.id}
                 render={
                   <button
                     type="button"
+                    aria-label={chipDescription}
+                    aria-pressed={isOpen}
                     data-testid={`orchestrator-worker-chip-${worker.id}`}
                     onClick={() => handleOpenWorker(worker.id)}
-                    className="inline-flex max-w-52 cursor-pointer items-center gap-1.5 rounded-md border border-border/80 bg-background px-2 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className={cn(
+                      "inline-flex max-w-52 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-left text-xs text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      isOpen
+                        ? "border-primary/50 bg-accent dark:bg-input/64"
+                        : "border-border/80 bg-popover hover:bg-accent/50 dark:bg-input/32 dark:hover:bg-input/64",
+                    )}
                   />
                 }
-                label={
-                  muted
-                    ? gt("{title} (muted from orchestrator)", { title: worker.title })
-                    : worker.title
-                }
+                label={chipDescription}
               >
                 <span
                   aria-hidden

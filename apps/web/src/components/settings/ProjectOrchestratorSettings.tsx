@@ -7,7 +7,7 @@ import {
   type ProjectPinnedContextEntry,
   type ProjectPinnedContextKind,
 } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   CircleAlertIcon,
   FileTextIcon,
@@ -16,7 +16,7 @@ import {
   StickyNoteIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { checkProjectAccess, reportProjectFailure } from "../../hooks/useProjectGroupUpdate";
 import { randomUUID } from "../../lib/utils";
@@ -32,9 +32,11 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
 
 const PINNED_CONTEXT_KIND_LABELS: Record<ProjectPinnedContextKind, string> = {
   file: msg("File", { $context: "pinned project context kind" }),
@@ -62,7 +64,7 @@ export function ProjectOrchestratorSettings({
 }: {
   readonly members: ReadonlyArray<SidebarProjectGroupMember>;
 }) {
-  const gt = useGT();
+  const searchableSetting = useSearchableSetting();
   const serverConfigs = useServerConfigs();
 
   const orchestrationMembers = members.filter((member) => {
@@ -79,7 +81,7 @@ export function ProjectOrchestratorSettings({
 
   const showCheckoutHeader = orchestrationMembers.length > 1;
   return (
-    <SettingsSection id="project-orchestrator" title={gt("Project Orchestrator & Instructions")}>
+    <SettingsSection {...searchableSetting("project-orchestrator")}>
       {orchestrationMembers.map((member) => (
         <CheckoutOrchestratorSettings
           key={member.physicalProjectKey}
@@ -147,17 +149,26 @@ function CheckoutOrchestratorSettings({
   const isInstructionsOverLimit = instructionsValue.length > PROJECT_INSTRUCTIONS_MAX_LENGTH;
 
   const [isSavingInstructions, setIsSavingInstructions] = useState(false);
+  const savingInstructionsRef = useRef(false);
+  const saveInstructionsButtonRef = useRef<HTMLButtonElement>(null);
   const [isSavingPinned, setIsSavingPinned] = useState(false);
   const [newKind, setNewKind] = useState<ProjectPinnedContextKind>("note");
   const [newLabel, setNewLabel] = useState("");
   const [newValue, setNewValue] = useState("");
 
   const handleSaveInstructions = async () => {
-    if (!canEdit || isSavingInstructions || !isInstructionsDirty || isInstructionsOverLimit) {
+    if (
+      !canEdit ||
+      savingInstructionsRef.current ||
+      isSavingInstructions ||
+      !isInstructionsDirty ||
+      isInstructionsOverLimit
+    ) {
       return;
     }
     const failureTitle = gt("Failed to save project instructions");
     if (checkProjectAccess([member], failureTitle)) return;
+    savingInstructionsRef.current = true;
     setIsSavingInstructions(true);
     const normalized = instructionsValue.trim().length === 0 ? null : instructionsValue;
     const savedValue = normalized ?? "";
@@ -165,6 +176,7 @@ function CheckoutOrchestratorSettings({
       environmentId,
       input: { projectId: member.id, instructions: normalized },
     });
+    savingInstructionsRef.current = false;
     setIsSavingInstructions(false);
     if (result._tag === "Failure") {
       reportProjectFailure(failureTitle, result);
@@ -189,12 +201,13 @@ function CheckoutOrchestratorSettings({
     });
   };
 
+  const isAtPinnedLimit = pinnedContext.length >= PROJECT_PINNED_CONTEXT_MAX;
   const trimmedLabel = newLabel.trim();
   const trimmedValue = newValue.trim();
   const canAddPinned =
     canEdit &&
     !isSavingPinned &&
-    pinnedContext.length < PROJECT_PINNED_CONTEXT_MAX &&
+    !isAtPinnedLimit &&
     trimmedLabel.length > 0 &&
     trimmedLabel.length <= PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH &&
     trimmedValue.length > 0 &&
@@ -246,34 +259,37 @@ function CheckoutOrchestratorSettings({
     detailsQuery.refresh();
   };
 
-  const content = (
+  const content = !isConnected ? (
+    <p className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
+      <T>Connect this environment to view or edit its instructions and pinned context.</T>
+    </p>
+  ) : detailsQuery.error !== null ? (
+    <div className="px-3 py-3 sm:px-4">
+      <Alert variant="error">
+        <CircleAlertIcon aria-hidden />
+        <AlertTitle>
+          <T>Could not load project instructions and pinned context</T>
+        </AlertTitle>
+        <AlertDescription>{detailsQuery.error}</AlertDescription>
+        <AlertAction>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={detailsQuery.isPending}
+            onClick={() => detailsQuery.refresh()}
+          >
+            <T>Retry</T>
+          </Button>
+        </AlertAction>
+      </Alert>
+    </div>
+  ) : detailsQuery.isPending && detailsQuery.data === null ? (
+    <p role="status" className="px-3 py-3 text-xs text-muted-foreground sm:px-4">
+      <T>Loading project instructions and pinned context…</T>
+    </p>
+  ) : (
     <>
-      {!isConnected ? (
-        <p className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
-          <T>Connect this environment to view or edit its instructions and pinned context.</T>
-        </p>
-      ) : detailsQuery.error !== null ? (
-        <div className="px-3 py-3 sm:px-4">
-          <Alert variant="error">
-            <CircleAlertIcon aria-hidden />
-            <AlertTitle>
-              <T>Could not load project instructions and pinned context</T>
-            </AlertTitle>
-            <AlertDescription>{detailsQuery.error}</AlertDescription>
-            <AlertAction>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={detailsQuery.isPending}
-                onClick={() => detailsQuery.refresh()}
-              >
-                <T>Retry</T>
-              </Button>
-            </AlertAction>
-          </Alert>
-        </div>
-      ) : null}
       <SettingsRow
         title={gt("Instructions")}
         description={gt(
@@ -296,6 +312,17 @@ function CheckoutOrchestratorSettings({
                 value: event.target.value,
               })
             }
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void handleSaveInstructions();
+              }
+            }}
+            onBlur={(event) => {
+              if (event.relatedTarget === saveInstructionsButtonRef.current) return;
+              void handleSaveInstructions();
+            }}
           />
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="tabular-nums">
@@ -305,6 +332,7 @@ function CheckoutOrchestratorSettings({
               })}
             </span>
             <Button
+              ref={saveInstructionsButtonRef}
               type="button"
               size="sm"
               variant="default"
@@ -320,17 +348,21 @@ function CheckoutOrchestratorSettings({
       </SettingsRow>
       <SettingsRow
         title={gt("Pinned context")}
-        description={gt(
-          "Files, notes, or URLs always surfaced to the Project Orchestrator ({count} / {max}).",
-          {
-            count: pinnedContext.length,
-            max: PROJECT_PINNED_CONTEXT_MAX,
-          },
-        )}
+        description={
+          <span className="tabular-nums">
+            {gt(
+              "Files, notes, or URLs always surfaced to the Project Orchestrator ({count} / {max}).",
+              {
+                count: pinnedContext.length,
+                max: PROJECT_PINNED_CONTEXT_MAX,
+              },
+            )}
+          </span>
+        }
       >
         <div className="flex flex-col gap-3 pt-1 pb-2">
           {pinnedContext.length > 0 ? (
-            <ul className="flex flex-col gap-2">
+            <ul className="flex max-h-96 flex-col gap-2 overflow-y-auto">
               {pinnedContext.map((entry) => (
                 <li
                   key={entry.id}
@@ -338,7 +370,7 @@ function CheckoutOrchestratorSettings({
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <Badge variant="secondary" size="sm">
+                      <Badge variant="outline" size="sm">
                         <PinnedContextKindIcon kind={entry.kind} />
                         {messages(PINNED_CONTEXT_KIND_LABELS[entry.kind])}
                       </Badge>
@@ -346,7 +378,9 @@ function CheckoutOrchestratorSettings({
                         {entry.label}
                       </span>
                     </div>
-                    <p className="break-words text-muted-foreground">{entry.value}</p>
+                    <p className="line-clamp-4 whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+                      {entry.value}
+                    </p>
                   </div>
                   <Button
                     type="button"
@@ -366,84 +400,103 @@ function CheckoutOrchestratorSettings({
               <T>No pinned context entries yet.</T>
             </p>
           )}
-          <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-2.5">
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <div className="w-full shrink-0 sm:w-36">
-                <Select
-                  value={newKind}
-                  disabled={!canEdit || isSavingPinned}
-                  onValueChange={(value) => {
-                    if (isPinnedContextKind(value)) setNewKind(value);
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt("Pinned context kind")}>
-                    <SelectValue>{messages(PINNED_CONTEXT_KIND_LABELS[newKind])}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="start" alignItemWithTrigger={false}>
-                    <SelectItem hideIndicator value="note">
-                      {messages(PINNED_CONTEXT_KIND_LABELS.note)}
-                    </SelectItem>
-                    <SelectItem hideIndicator value="file">
-                      {messages(PINNED_CONTEXT_KIND_LABELS.file)}
-                    </SelectItem>
-                    <SelectItem hideIndicator value="url">
-                      {messages(PINNED_CONTEXT_KIND_LABELS.url)}
-                    </SelectItem>
-                  </SelectPopup>
-                </Select>
-              </div>
-              <Input
-                size="sm"
-                className="flex-1"
-                aria-label={gt("Pinned context label")}
-                placeholder={gt("Label (e.g. Architecture doc)")}
-                disabled={!canEdit || isSavingPinned}
-                maxLength={PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH}
-                value={newLabel}
-                onChange={(event) => setNewLabel(event.target.value)}
-              />
-            </div>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-              {newKind === "note" ? (
-                <Textarea
-                  size="sm"
-                  rows={2}
-                  className="flex-1"
-                  aria-label={gt("Pinned context value")}
-                  placeholder={gt("Note content…")}
-                  disabled={!canEdit || isSavingPinned}
-                  maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
-                  value={newValue}
-                  onChange={(event) => setNewValue(event.target.value)}
-                />
-              ) : (
+          {isAtPinnedLimit ? (
+            <p
+              data-testid="pinned-context-limit-notice"
+              className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground tabular-nums"
+            >
+              <T>
+                Pinned context limit reached (<Var>{PROJECT_PINNED_CONTEXT_MAX}</Var> /{" "}
+                <Var>{PROJECT_PINNED_CONTEXT_MAX}</Var>). Remove an entry to add another.
+              </T>
+            </p>
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleAddPinnedContext();
+              }}
+              className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 p-2.5"
+            >
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="w-full shrink-0 sm:w-36">
+                  <Select
+                    value={newKind}
+                    disabled={!canEdit || isSavingPinned}
+                    onValueChange={(value) => {
+                      if (isPinnedContextKind(value)) setNewKind(value);
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Pinned context kind")}>
+                      <SelectValue>{messages(PINNED_CONTEXT_KIND_LABELS[newKind])}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup align="start" alignItemWithTrigger={false}>
+                      <SelectItem hideIndicator value="note">
+                        {messages(PINNED_CONTEXT_KIND_LABELS.note)}
+                      </SelectItem>
+                      <SelectItem hideIndicator value="file">
+                        {messages(PINNED_CONTEXT_KIND_LABELS.file)}
+                      </SelectItem>
+                      <SelectItem hideIndicator value="url">
+                        {messages(PINNED_CONTEXT_KIND_LABELS.url)}
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </div>
                 <Input
                   size="sm"
                   className="flex-1"
-                  aria-label={gt("Pinned context value")}
-                  placeholder={
-                    newKind === "file"
-                      ? gt("Relative or absolute file path…")
-                      : gt("https://example.com/spec")
-                  }
+                  aria-label={gt("Pinned context label")}
+                  placeholder={gt("Label (e.g. Architecture doc)")}
                   disabled={!canEdit || isSavingPinned}
-                  maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
-                  value={newValue}
-                  onChange={(event) => setNewValue(event.target.value)}
+                  maxLength={PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH}
+                  value={newLabel}
+                  onChange={(event) => setNewLabel(event.target.value)}
                 />
-              )}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={!canAddPinned}
-                onClick={() => void handleAddPinnedContext()}
-              >
-                <PlusIcon aria-hidden />
-                <T>Add</T>
-              </Button>
-            </div>
-          </div>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                {newKind === "note" ? (
+                  <Textarea
+                    size="sm"
+                    rows={2}
+                    className="flex-1"
+                    aria-label={gt("Pinned context value")}
+                    placeholder={gt("Note content…")}
+                    disabled={!canEdit || isSavingPinned}
+                    maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
+                    value={newValue}
+                    onChange={(event) => setNewValue(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                        event.preventDefault();
+                        void handleAddPinnedContext();
+                      }
+                    }}
+                  />
+                ) : (
+                  <Input
+                    size="sm"
+                    className="flex-1"
+                    aria-label={gt("Pinned context value")}
+                    placeholder={
+                      newKind === "file"
+                        ? gt("Relative or absolute file path…")
+                        : gt("https://example.com/spec")
+                    }
+                    disabled={!canEdit || isSavingPinned}
+                    maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
+                    value={newValue}
+                    onChange={(event) => setNewValue(event.target.value)}
+                  />
+                )}
+                <Button type="submit" size="sm" variant="outline" disabled={!canAddPinned}>
+                  <PlusIcon aria-hidden />
+                  <T>Add</T>
+                </Button>
+              </div>
+            </form>
+          )}
         </div>
       </SettingsRow>
     </>
@@ -457,6 +510,7 @@ function CheckoutOrchestratorSettings({
       className="*:not-first:border-t *:not-first:border-border/50 [&>[data-slot=settings-row]]:rounded-none"
     >
       <SettingsRow
+        className="bg-muted/35 dark:bg-muted/60"
         title={
           <span className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 truncate">{member.environmentLabel ?? gt("Environment")}</span>
@@ -467,7 +521,14 @@ function CheckoutOrchestratorSettings({
             ) : null}
           </span>
         }
-        description={member.workspaceRoot}
+        description={
+          <SharedTooltipTrigger
+            render={<span className="block min-w-0 truncate" />}
+            label={member.workspaceRoot}
+          >
+            {member.workspaceRoot}
+          </SharedTooltipTrigger>
+        }
       />
       {content}
     </div>

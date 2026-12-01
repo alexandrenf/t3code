@@ -3646,8 +3646,7 @@ const make = Effect.gen(function* () {
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
       const managedByCurrentThread = input.managedByCurrentThread === true;
-      const excludeMuted =
-        (managedByCurrentThread && input.includeMuted !== true) || input.includeMuted === false;
+      const excludeMuted = input.includeMuted === false;
       let page: ReadonlyArray<OrchestrationV2ThreadShell>;
       let total: number;
       if (
@@ -3812,7 +3811,7 @@ const make = Effect.gen(function* () {
       if (input.freshContext === true && target.thread.role === "orchestrator") {
         return yield* failure(
           "invalid_request",
-          "freshContext is not supported on Project Orchestrator threads; start a fresh orchestrator session instead.",
+          "freshContext is not supported on Project Orchestrator threads; resend without freshContext (only the user can start a fresh orchestrator session from the UI).",
         );
       }
 
@@ -3887,7 +3886,16 @@ const make = Effect.gen(function* () {
       const taskId =
         result.run?.delegatedTaskId ??
         (target.thread.forkedFrom?.type === "node" ? target.thread.forkedFrom.nodeId : undefined);
+      const managedWorker =
+        result.timedOut &&
+        status !== "waiting" &&
+        parent?.thread.role === "orchestrator" &&
+        target.thread.role !== "orchestrator" &&
+        target.thread.archivedAt === null &&
+        target.thread.managedByThreadId === parent.thread.id &&
+        target.thread.orchestratorMuted !== true;
       const ownedTask =
+        !managedWorker &&
         result.timedOut &&
         status !== "waiting" &&
         parent !== undefined &&
@@ -3901,14 +3909,15 @@ const make = Effect.gen(function* () {
             task.completionDelivery?.state !== "disposed" &&
             (result.run?.delegatedTaskId !== undefined || task.result === null),
         );
+      const mayWakeCaller = ownedTask || managedWorker;
       // A child waiting on a question or approval needs an answer, not a wake.
-      const childRequests = ownedTask
+      const childRequests = mayWakeCaller
         ? (yield* threadManagement
             .getThreadRecords(input.threadId, ["runtimeRequests"])
             .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
         : [];
       const wakesCaller =
-        ownedTask &&
+        mayWakeCaller &&
         !childRequests.some(
           (request) => request.status === "pending" && request.responseCapability.type === "live",
         );
@@ -4084,16 +4093,20 @@ const make = Effect.gen(function* () {
             `Thread ${target.id} is archived and cannot be attached as a worker.`,
           );
         }
-        if (
-          target.delegatedFrom !== undefined ||
-          target.workflowRun !== undefined ||
-          target.lineage.workflowStep === true ||
-          target.lineage.relationshipToParent === "subagent" ||
-          target.lineage.sideChat === true
-        ) {
+        const blockedKind =
+          target.delegatedFrom !== undefined
+            ? "delegated"
+            : target.workflowRun !== undefined || target.lineage.workflowStep === true
+              ? "workflow"
+              : target.lineage.relationshipToParent === "subagent"
+                ? "subagent"
+                : target.lineage.sideChat === true
+                  ? "side chat"
+                  : undefined;
+        if (blockedKind !== undefined) {
           return yield* failure(
             "invalid_request",
-            `Thread ${target.id} cannot be attached as a managed worker.`,
+            `Thread ${target.id} is a ${blockedKind} thread and cannot be attached as a managed worker.`,
           );
         }
         const orchestrator = yield* threadManagement

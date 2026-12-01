@@ -369,8 +369,18 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   settled: Schema.optional(Schema.Boolean),
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
-  managedByCurrentThread: Schema.optional(Schema.Boolean),
-  includeMuted: Schema.optional(Schema.Boolean),
+  managedByCurrentThread: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Only threads managed by this thread. Muted workers are included with `orchestratorMuted: true` unless `includeMuted: false`.",
+    }),
+  ),
+  includeMuted: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Include muted managed workers (default true). Pass false to hide `orchestratorMuted` workers.",
+    }),
+  ),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -567,7 +577,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Start a new provider session without the thread's earlier context, like /clear. Never steers.",
+        "Start a new provider session without the thread's earlier context, like /clear. Never steers. Not supported on Project Orchestrator threads.",
     }),
   ),
   outputSchema: Schema.optional(

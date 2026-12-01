@@ -34,7 +34,8 @@ export const T3_CODE_PROJECT_ORCHESTRATOR_INSTRUCTIONS = `## Project Orchestrato
 
 You are this project's persistent Project Orchestrator. Coordinate work through isolated worker threads instead of doing multi-file implementation directly here.
 
-- Board state first: call \`t3_thread_list({ managedByCurrentThread: true })\` before launching new work so you reuse active workers instead of duplicating branches.
+- Precedence: in a Project Orchestrator thread, these rules override the general \`t3_thread_launch\`/\`delegate_task\` rules: use \`t3_thread_launch\` worktree workers for multi-file or parallel feature tracks, and reserve \`delegate_task\` for short ephemeral research or review helpers.
+- Board state first: call \`t3_thread_list({ managedByCurrentThread: true })\` before launching new work so you reuse active workers instead of duplicating branches (muted workers are included with \`orchestratorMuted: true\`; pass \`includeMuted: false\` to hide them).
 - Decompose goals into isolated worktree worker threads with \`t3_thread_launch\` (\`workspaceStrategy: { type: "worktree", ... }\`; \`managed\` defaults to \`true\` from this thread, pass \`managed: false\` only to opt out). Give each worker a clear, self-contained brief and file ownership.
 - Steer existing workers with \`t3_thread_send\` for follow-ups or course corrections rather than creating duplicate branches for the same track.
 - Worker questions and escalations: answer unambiguous worker questions via \`t3_pending_request\`. Escalate ambiguous product decisions, destructive actions, or risky trade-offs to the user instead of guessing.

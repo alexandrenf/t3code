@@ -15,10 +15,11 @@ import {
   type ProjectPinnedContextEntry,
   type ProjectPinnedContextKind,
 } from "@t3tools/contracts";
-import type { StaticScreenProps } from "@react-navigation/native";
+import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { T, useGT, Var } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -41,6 +42,8 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import {
   canAddProjectPinnedContext,
+  hasProjectInstructionsUnsavedChanges,
+  resolvePinnedContextListState,
   resolveProjectInstructionsEditorState,
   resolveSettingsProjectInstructionsTarget,
   type ProjectInstructionsDraft,
@@ -87,9 +90,20 @@ export function SettingsProjectInstructionsRouteScreen({
     selectedTargets,
   });
 
+  if (target.kind === "ready") {
+    return (
+      <ProjectInstructionsScreen
+        key={`${target.project.environmentId}:${target.project.id}`}
+        project={target.project}
+      />
+    );
+  }
+
   return (
     <SettingsScreen title={gt("Instructions")}>
       <ScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
@@ -100,24 +114,22 @@ export function SettingsProjectInstructionsRouteScreen({
           <Text className="px-2 text-base text-foreground-muted">
             <T>This project is not currently available.</T>
           </Text>
-        ) : target.kind === "no-project" ? (
+        ) : (
           <Text className="px-2 text-base text-foreground-muted">
             <T>Choose a project to view and edit its instructions and pinned context.</T>
           </Text>
-        ) : (
-          <ProjectInstructionsContent
-            key={`${target.project.environmentId}:${target.project.id}`}
-            project={target.project}
-          />
         )}
       </ScrollView>
     </SettingsScreen>
   );
 }
 
-function ProjectInstructionsContent(props: { readonly project: EnvironmentProject }) {
+function ProjectInstructionsScreen(props: { readonly project: EnvironmentProject }) {
   const { project } = props;
   const gt = useGT();
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useKeyboardState((state) => state.height);
   const { presentation } = useEnvironmentPresentation(project.environmentId);
   const environmentLabel = presentation?.entry.target.label ?? null;
   const canEdit = useEnvironmentScope(project.environmentId, AuthOrchestrationOperateScope);
@@ -153,6 +165,35 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
   if (draftInstructions !== null && activeDraft === null) {
     setDraftInstructions(null);
   }
+
+  const isSaving = savingInstructions || savingContext;
+  const hasUnsavedChanges = hasProjectInstructionsUnsavedChanges({
+    canEdit,
+    instructionsDirty,
+    newPinnedContextLabel: newLabel,
+    newPinnedContextValue: newValue,
+  });
+  const preventRemove = hasUnsavedChanges || isSaving;
+
+  usePreventRemove(preventRemove, ({ data }) => {
+    if (isSaving) {
+      Dialog.alert(
+        gt("Saving changes"),
+        gt("Wait for your changes to finish saving before leaving."),
+      );
+      return;
+    }
+    Dialog.confirm({
+      title: gt("Discard changes?"),
+      message: gt("Your unsaved changes will be lost."),
+      cancelText: gt("Keep editing"),
+      confirmText: gt("Discard changes"),
+      destructive: true,
+      onConfirm: () => {
+        navigation.dispatch(data.action);
+      },
+    });
+  });
 
   const kindLabel = (kind: ProjectPinnedContextKind): string => {
     switch (kind) {
@@ -297,208 +338,264 @@ function ProjectInstructionsContent(props: { readonly project: EnvironmentProjec
     currentCount: pinnedContext.length,
   });
 
+  const pinnedContextState = resolvePinnedContextListState({
+    count: pinnedContext.length,
+    dataLoaded: detailsQuery.data !== null,
+    isPending: detailsQuery.isPending,
+    error: detailsQuery.error,
+  });
+  const showPinnedContextSection = pinnedContextState !== "error" || canEdit;
+
   return (
-    <>
-      <View className="flex-row items-center justify-between gap-3 px-2">
-        <View className="min-w-0 flex-1 gap-0.5">
-          <Text className="min-w-0 text-lg font-t3-semibold text-foreground" numberOfLines={1}>
-            {project.title}
-          </Text>
-          {environmentLabel ? (
-            <Text className="text-sm text-foreground-muted" numberOfLines={1}>
-              {environmentLabel}
+    <SettingsScreen
+      title={gt("Instructions")}
+      // Native Back pops before removal guards; a bar action lets the guard run first.
+      guardBack={preventRemove}
+    >
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom, 18) + 18 + keyboardHeight,
+        }}
+      >
+        <View className="flex-row items-center justify-between gap-3 px-2">
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text className="min-w-0 text-lg font-t3-semibold text-foreground" numberOfLines={1}>
+              {project.title}
             </Text>
+            {environmentLabel ? (
+              <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                {environmentLabel}
+              </Text>
+            ) : null}
+            <Text
+              className="text-xs text-foreground-tertiary"
+              numberOfLines={1}
+              ellipsizeMode="middle"
+            >
+              {project.workspaceRoot}
+            </Text>
+          </View>
+          {detailsQuery.isPending ? (
+            <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
           ) : null}
-          <Text
-            className="text-xs text-foreground-tertiary"
-            numberOfLines={1}
-            ellipsizeMode="middle"
-          >
-            {project.workspaceRoot}
-          </Text>
         </View>
-        {detailsQuery.isPending ? (
-          <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+
+        {!canEdit ? (
+          <Text className="px-2 text-sm text-foreground-muted">
+            <T>This environment connection is read-only.</T>
+          </Text>
         ) : null}
-      </View>
 
-      {detailsQuery.error !== null ? (
-        <View className="gap-3 rounded-2xl border border-danger-border bg-danger p-4">
-          <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-            {detailsQuery.error}
-          </Text>
-          <View className="self-start">
-            <Button
-              label={gt("Retry")}
-              tone="secondary"
-              size="compact"
-              disabled={detailsQuery.isPending}
-              onPress={detailsQuery.refresh}
-            />
-          </View>
-        </View>
-      ) : null}
-
-      <SettingsSection
-        title={gt("Project instructions")}
-        footer={gt(
-          "Shared with the Project Orchestrator and workers in this project. Up to {max} characters.",
-          { max: PROJECT_INSTRUCTIONS_MAX_LENGTH },
-        )}
-      >
-        <View className="gap-3 p-4">
-          <AppTextInput
-            accessibilityLabel={gt("Project instructions")}
-            multiline
-            textAlignVertical="top"
-            maxLength={PROJECT_INSTRUCTIONS_MAX_LENGTH}
-            editable={canEdit && detailsLoaded && !savingInstructions}
-            placeholder={gt("Describe architecture conventions, goals, or constraints…")}
-            value={displayedInstructions}
-            onChangeText={(value) =>
-              setDraftInstructions({ serverValue: serverInstructions, value })
-            }
-            className="min-h-36 rounded-xl border border-border bg-input p-3 text-base text-foreground"
-          />
-          <View className="flex-row items-center justify-between gap-3">
-            <Text className="text-xs tabular-nums text-foreground-muted">
-              <T>
-                <Var>{displayedInstructions.length}</Var> /{" "}
-                <Var>{PROJECT_INSTRUCTIONS_MAX_LENGTH}</Var>
-              </T>
+        {detailsQuery.error !== null ? (
+          <View className="gap-3 rounded-2xl border border-danger-border bg-danger p-4">
+            <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+              {detailsQuery.error}
             </Text>
-            <Button
-              label={savingInstructions ? gt("Saving…") : gt("Save")}
-              tone={instructionsDirty ? "primary" : "secondary"}
-              disabled={!canEdit || !detailsLoaded || savingInstructions || !instructionsDirty}
-              onPress={() => void handleSaveInstructions()}
-            />
-          </View>
-        </View>
-      </SettingsSection>
-
-      <SettingsSection
-        title={gt("Pinned context")}
-        footer={gt("{count} of {max} entries pinned.", {
-          count: pinnedContext.length,
-          max: PROJECT_PINNED_CONTEXT_MAX,
-        })}
-      >
-        {pinnedContext.length === 0 ? (
-          <View className="p-4">
-            <Text className="text-sm text-foreground-muted">
-              <T>No pinned context entries yet.</T>
-            </Text>
-          </View>
-        ) : (
-          pinnedContext.map((entry) => (
-            <ListRowLayout
-              key={entry.id}
-              icon={pinnedContextIcon(entry.kind)}
-              label={entry.label}
-              description={entry.value}
-              descriptionNumberOfLines={3}
-              meta={
-                <Text textRole="footnote" className="text-foreground-tertiary">
-                  {kindLabel(entry.kind)}
-                </Text>
-              }
-              accessory={
-                canEdit ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt("Remove {label}", { label: entry.label })}
-                    disabled={!detailsLoaded || savingContext}
-                    onPress={() => handleRemovePinnedContext(entry)}
-                    className="rounded-full border border-border bg-card px-3 py-1.5 active:opacity-70 disabled:opacity-40"
-                  >
-                    <Text className="font-t3-medium text-xs text-danger-foreground">
-                      <T context="verb, removes pinned context entry">Remove</T>
-                    </Text>
-                  </Pressable>
-                ) : undefined
-              }
-            />
-          ))
-        )}
-
-        {canEdit ? (
-          <View className="gap-3 border-t border-border-subtle p-4">
-            <Text className="text-sm font-t3-medium text-foreground-muted">
-              <T>Add pinned context</T>
-            </Text>
-            <View className="flex-row gap-2">
-              {PINNED_CONTEXT_KINDS.map((kind) => {
-                const selected = newKind === kind;
-                return (
-                  <Pressable
-                    key={kind}
-                    accessibilityRole="radio"
-                    accessibilityState={{
-                      checked: selected,
-                      disabled: !detailsLoaded || savingContext,
-                    }}
-                    disabled={!detailsLoaded || savingContext}
-                    onPress={() => setNewKind(kind)}
-                    className={cn(
-                      "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 disabled:opacity-40",
-                      selected ? "border-primary bg-primary/10" : "border-border bg-card",
-                    )}
-                  >
-                    <SymbolView
-                      name={pinnedContextIcon(kind)}
-                      size={12}
-                      tintColorClassName={
-                        selected ? "accent-foreground" : "accent-foreground-muted"
-                      }
-                      type="monochrome"
-                    />
-                    <Text
-                      className={cn(
-                        "text-xs font-t3-medium",
-                        selected ? "text-foreground" : "text-foreground-muted",
-                      )}
-                    >
-                      {kindLabel(kind)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+            <View className="self-start">
+              <Button
+                label={gt("Retry")}
+                tone="secondary"
+                size="compact"
+                disabled={detailsQuery.isPending}
+                onPress={detailsQuery.refresh}
+              />
             </View>
-            <AppTextInput
-              accessibilityLabel={gt("Pinned context label")}
-              placeholder={gt("Label")}
-              maxLength={PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH}
-              value={newLabel}
-              onChangeText={setNewLabel}
-              editable={detailsLoaded && !savingContext}
-              className="min-h-11 rounded-xl border border-border bg-input px-3 text-base text-foreground"
-            />
-            <AppTextInput
-              accessibilityLabel={gt("Pinned context value")}
-              placeholder={valuePlaceholder(newKind)}
-              multiline={newKind === "note"}
-              textAlignVertical={newKind === "note" ? "top" : "center"}
-              maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
-              autoCapitalize={newKind === "url" || newKind === "file" ? "none" : undefined}
-              autoCorrect={newKind === "url" || newKind === "file" ? false : undefined}
-              value={newValue}
-              onChangeText={setNewValue}
-              editable={detailsLoaded && !savingContext}
-              className={cn(
-                "rounded-xl border border-border bg-input px-3 py-2.5 text-base text-foreground",
-                newKind === "note" ? "min-h-24" : "min-h-11",
-              )}
-            />
-            <Button
-              label={savingContext ? gt("Adding…") : gt("Add pinned context")}
-              tone={canAddContext ? "primary" : "secondary"}
-              disabled={!canAddContext}
-              onPress={() => void handleAddPinnedContext()}
-            />
           </View>
         ) : null}
-      </SettingsSection>
-    </>
+
+        <SettingsSection
+          title={gt("Project instructions")}
+          footer={gt(
+            "Shared with the Project Orchestrator and workers in this project. Up to {max} characters.",
+            { max: PROJECT_INSTRUCTIONS_MAX_LENGTH },
+          )}
+        >
+          <View className="gap-3 p-4">
+            <AppTextInput
+              accessibilityLabel={gt("Project instructions")}
+              multiline
+              textAlignVertical="top"
+              maxLength={PROJECT_INSTRUCTIONS_MAX_LENGTH}
+              editable={canEdit && detailsLoaded && !savingInstructions}
+              placeholder={gt("Describe architecture conventions, goals, or constraints…")}
+              value={displayedInstructions}
+              onChangeText={(value) =>
+                setDraftInstructions({ serverValue: serverInstructions, value })
+              }
+              className="min-h-36 rounded-xl border border-border bg-input p-3 text-base text-foreground"
+            />
+            <View className="flex-row items-center justify-between gap-3">
+              <Text className="text-xs tabular-nums text-foreground-muted">
+                <T>
+                  <Var>{displayedInstructions.length}</Var> /{" "}
+                  <Var>{PROJECT_INSTRUCTIONS_MAX_LENGTH}</Var>
+                </T>
+              </Text>
+              <Button
+                label={savingInstructions ? gt("Saving…") : gt("Save")}
+                tone={instructionsDirty ? "primary" : "secondary"}
+                disabled={!canEdit || !detailsLoaded || savingInstructions || !instructionsDirty}
+                onPress={() => void handleSaveInstructions()}
+              />
+            </View>
+          </View>
+        </SettingsSection>
+
+        {showPinnedContextSection ? (
+          <SettingsSection
+            title={gt("Pinned context")}
+            footer={
+              detailsQuery.data !== null
+                ? gt("{count} of {max} entries pinned.", {
+                    count: pinnedContext.length,
+                    max: PROJECT_PINNED_CONTEXT_MAX,
+                  })
+                : undefined
+            }
+          >
+            {pinnedContextState === "loading" ? (
+              <View className="flex-row items-center gap-2.5 p-4">
+                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                <Text className="text-sm text-foreground-muted">
+                  <T>Loading…</T>
+                </Text>
+              </View>
+            ) : pinnedContextState === "empty" ? (
+              <View className="p-4">
+                <Text className="text-sm text-foreground-muted">
+                  <T>No pinned context entries yet.</T>
+                </Text>
+              </View>
+            ) : pinnedContextState === "populated" ? (
+              pinnedContext.map((entry) => (
+                <ListRowLayout
+                  key={entry.id}
+                  icon={pinnedContextIcon(entry.kind)}
+                  label={entry.label}
+                  description={entry.value}
+                  descriptionNumberOfLines={3}
+                  meta={
+                    <Text textRole="footnote" className="text-foreground-tertiary">
+                      {kindLabel(entry.kind)}
+                    </Text>
+                  }
+                  accessory={
+                    canEdit ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt("Remove {label}", { label: entry.label })}
+                        accessibilityState={{
+                          disabled: !detailsLoaded || savingContext,
+                          busy: savingContext,
+                        }}
+                        disabled={!detailsLoaded || savingContext}
+                        onPress={() => handleRemovePinnedContext(entry)}
+                        className="min-h-11 justify-center rounded-full border border-border bg-card px-3.5 py-2 active:opacity-70 disabled:opacity-40"
+                      >
+                        <Text className="font-t3-medium text-xs text-danger-foreground">
+                          <T context="verb, removes pinned context entry">Remove</T>
+                        </Text>
+                      </Pressable>
+                    ) : undefined
+                  }
+                />
+              ))
+            ) : null}
+
+            {canEdit ? (
+              <View
+                className={cn(
+                  "gap-3 p-4",
+                  pinnedContextState !== "error" && "border-t border-border-subtle",
+                )}
+              >
+                <Text className="text-sm font-t3-medium text-foreground-muted">
+                  <T>Add pinned context</T>
+                </Text>
+                <View
+                  accessibilityRole="radiogroup"
+                  accessibilityLabel={gt("Pinned context type")}
+                  className="flex-row gap-2.5"
+                >
+                  {PINNED_CONTEXT_KINDS.map((kind) => {
+                    const selected = newKind === kind;
+                    return (
+                      <Pressable
+                        key={kind}
+                        accessibilityRole="radio"
+                        accessibilityState={{
+                          checked: selected,
+                          disabled: !detailsLoaded || savingContext,
+                        }}
+                        disabled={!detailsLoaded || savingContext}
+                        onPress={() => setNewKind(kind)}
+                        className={cn(
+                          "min-h-11 flex-row items-center gap-1.5 rounded-full border px-3.5 py-2 disabled:opacity-40",
+                          selected ? "border-primary bg-primary/10" : "border-border bg-card",
+                        )}
+                      >
+                        <SymbolView
+                          name={pinnedContextIcon(kind)}
+                          size={12}
+                          tintColorClassName={
+                            selected ? "accent-foreground" : "accent-foreground-muted"
+                          }
+                          type="monochrome"
+                        />
+                        <Text
+                          className={cn(
+                            "text-xs font-t3-medium",
+                            selected ? "text-foreground" : "text-foreground-muted",
+                          )}
+                        >
+                          {kindLabel(kind)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <AppTextInput
+                  accessibilityLabel={gt("Pinned context label")}
+                  placeholder={gt("Label")}
+                  maxLength={PROJECT_PINNED_CONTEXT_LABEL_MAX_LENGTH}
+                  value={newLabel}
+                  onChangeText={setNewLabel}
+                  editable={detailsLoaded && !savingContext}
+                  className="min-h-11 rounded-xl border border-border bg-input px-3 text-base text-foreground"
+                />
+                <AppTextInput
+                  accessibilityLabel={gt("Pinned context value")}
+                  placeholder={valuePlaceholder(newKind)}
+                  multiline={newKind === "note"}
+                  textAlignVertical={newKind === "note" ? "top" : "center"}
+                  maxLength={PROJECT_PINNED_CONTEXT_VALUE_MAX_LENGTH}
+                  autoCapitalize={newKind === "url" || newKind === "file" ? "none" : undefined}
+                  autoCorrect={newKind === "url" || newKind === "file" ? false : undefined}
+                  value={newValue}
+                  onChangeText={setNewValue}
+                  editable={detailsLoaded && !savingContext}
+                  className={cn(
+                    "rounded-xl border border-border bg-input px-3 py-2.5 text-base text-foreground",
+                    newKind === "note" ? "min-h-24" : "min-h-11",
+                  )}
+                />
+                <Button
+                  label={savingContext ? gt("Adding…") : gt("Add pinned context")}
+                  tone={canAddContext ? "primary" : "secondary"}
+                  disabled={!canAddContext}
+                  onPress={() => void handleAddPinnedContext()}
+                />
+              </View>
+            ) : null}
+          </SettingsSection>
+        ) : null}
+      </ScrollView>
+    </SettingsScreen>
   );
 }

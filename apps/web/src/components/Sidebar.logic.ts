@@ -83,9 +83,21 @@ export function resolveSidebarRowAccessibility(input: {
   readonly statusLabel: string | null;
   readonly projectDisplayName: string | null;
   readonly isActive: boolean;
+  readonly isOrchestrator?: boolean | undefined;
+  readonly isOrchestratorMuted?: boolean | undefined;
+  readonly resolve?: MessageResolver | undefined;
 }): { readonly label: string; readonly current: "page" | undefined } {
+  const resolve = input.resolve ?? m;
   return {
-    label: [input.title, input.statusLabel, input.projectDisplayName].filter(Boolean).join(", "),
+    label: [
+      input.title,
+      input.isOrchestrator ? resolve(msg("Project Orchestrator")) : null,
+      input.isOrchestratorMuted ? resolve(msg("Orchestrator updates muted")) : null,
+      input.statusLabel,
+      input.projectDisplayName,
+    ]
+      .filter(Boolean)
+      .join(", "),
     current: input.isActive ? "page" : undefined,
   };
 }

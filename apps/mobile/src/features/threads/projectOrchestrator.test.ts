@@ -57,8 +57,12 @@ vi.mock("react-native-reanimated", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: () => 0,
+}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: () => {}, dispatch: () => {} }),
+  usePreventRemove: () => {},
 }));
 vi.mock("../../components/ui/Dialog", () => ({
   alert: () => {},
@@ -137,6 +141,8 @@ import { makeThreadShellFixture } from "../../test-fixtures";
 import { isWorkspaceOverlayRoute } from "../layout/workspace-overlay-routes";
 import {
   canAddProjectPinnedContext,
+  hasProjectInstructionsUnsavedChanges,
+  resolvePinnedContextListState,
   resolveProjectOverviewInstructionsMembers,
   resolveSettingsProjectInstructionsTarget,
 } from "../settings/projectInstructions.logic";
@@ -1055,6 +1061,92 @@ describe("SettingsProjectInstructions editor state guards", () => {
         currentCount: PROJECT_PINNED_CONTEXT_MAX,
       }),
     ).toBe(false);
+  });
+
+  it("tracks unsaved draft changes across instructions and pinned context inputs, gated on canEdit", () => {
+    expect(
+      hasProjectInstructionsUnsavedChanges({
+        canEdit: true,
+        instructionsDirty: false,
+        newPinnedContextLabel: "   ",
+        newPinnedContextValue: "",
+      }),
+    ).toBe(false);
+    expect(
+      hasProjectInstructionsUnsavedChanges({
+        canEdit: true,
+        instructionsDirty: true,
+        newPinnedContextLabel: "",
+        newPinnedContextValue: "",
+      }),
+    ).toBe(true);
+    expect(
+      hasProjectInstructionsUnsavedChanges({
+        canEdit: true,
+        instructionsDirty: false,
+        newPinnedContextLabel: "Spec",
+        newPinnedContextValue: "",
+      }),
+    ).toBe(true);
+    expect(
+      hasProjectInstructionsUnsavedChanges({
+        canEdit: true,
+        instructionsDirty: false,
+        newPinnedContextLabel: "",
+        newPinnedContextValue: "docs/spec.md",
+      }),
+    ).toBe(true);
+    expect(
+      hasProjectInstructionsUnsavedChanges({
+        canEdit: false,
+        instructionsDirty: true,
+        newPinnedContextLabel: "Spec",
+        newPinnedContextValue: "docs/spec.md",
+      }),
+    ).toBe(false);
+  });
+
+  it("resolves pinned context list loading, error, empty, and populated states accurately", () => {
+    expect(
+      resolvePinnedContextListState({
+        count: 0,
+        dataLoaded: false,
+        isPending: true,
+        error: null,
+      }),
+    ).toBe("loading");
+    expect(
+      resolvePinnedContextListState({
+        count: 0,
+        dataLoaded: false,
+        isPending: false,
+        error: "Network error",
+      }),
+    ).toBe("error");
+    expect(
+      resolvePinnedContextListState({
+        count: 0,
+        dataLoaded: true,
+        isPending: false,
+        error: "Refresh failed",
+      }),
+    ).toBe("error");
+    expect(
+      resolvePinnedContextListState({
+        count: 0,
+        dataLoaded: true,
+        isPending: false,
+        error: null,
+      }),
+    ).toBe("empty");
+    expect(
+      resolvePinnedContextListState({
+        count: 2,
+        dataLoaded: true,
+        isPending: false,
+        error: "Refresh failed",
+      }),
+    ).toBe("populated");
   });
 });
 

@@ -5399,3 +5399,173 @@ it.each([
     [],
   );
 });
+
+const decodeProjectOrchestratorCase = Schema.decodeUnknownSync(McpToolUseCase);
+
+const projectOrchestratorCases = () =>
+  NodeFS.readFileSync(new URL("./cases/project-orchestrator.ndjson", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => decodeProjectOrchestratorCase(JSON.parse(line)));
+
+it.effect(
+  "validates project-orchestrator cases, tightened graders, and mirrored server refusals",
+  () =>
+    Effect.gen(function* () {
+      const cases = projectOrchestratorCases();
+      assert.deepEqual(
+        cases.map((c) => c.id),
+        [
+          "po-decompose-uses-worktree-workers",
+          "po-steer-existing-worker-not-duplicate",
+          "po-manage-mute-noisy-worker",
+          "po-worker-reports-blocker-mid-turn",
+          "po-control-standard-thread-edits-directly",
+          "po-update-project-context-instructions",
+          "po-triage-worker-question-vs-escalation",
+          "po-worker-restraint-routine-progress",
+          "po-standard-thread-refuses-managed-launch",
+          "po-unmute-and-detach-muted-worker",
+        ],
+      );
+
+      const decompose = cases.find((c) => c.id === "po-decompose-uses-worktree-workers")!;
+      assert.include(decompose.expect.notCalls ?? [], "delegate_task");
+      assert.include(decompose.expect.notCalls ?? [], "Agent");
+
+      const updateCtx = cases.find((c) => c.id === "po-update-project-context-instructions")!;
+      const makeUpdateRun = (
+        instructions: string,
+        pinnedContext: ReadonlyArray<{ value: string }>,
+      ) =>
+        ({
+          calls: [
+            {
+              step: 0,
+              tool: "t3_project_update",
+              input: { projectId: "project-app", instructions, pinnedContext },
+              failed: false,
+            },
+          ],
+          text: "Updated.",
+          stopReason: "end_turn",
+        }) satisfies SampleRun;
+      assert.deepEqual(
+        failed(
+          updateCtx.expect,
+          makeUpdateRun(
+            "Always run pnpm typecheck before merging.\nRun pnpm test:contracts when changing packages/contracts.",
+            [{ value: "docs/architecture.md" }, { value: "docs/release-checklist.md" }],
+          ),
+        ),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(
+          updateCtx.expect,
+          makeUpdateRun("Run pnpm test:contracts.", [
+            { value: "docs/architecture.md" },
+            { value: "docs/release-checklist.md" },
+          ]),
+        ),
+      );
+      assert.isNotEmpty(
+        failed(
+          updateCtx.expect,
+          makeUpdateRun("Always run pnpm typecheck.\nRun pnpm test:contracts.", [
+            { value: "docs/release-checklist.md" },
+          ]),
+        ),
+      );
+
+      const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+      const config = {
+        apiKey: "",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        maxSteps: 6,
+        shellModel: "claude-haiku-5-5",
+      } as const;
+      const callOn = (testCase: McpToolUseCase, name: string, input: Record<string, unknown>) => {
+        const sample = makeSample(testCase, base);
+        for (const toolName of ["t3_thread_launch", "t3_thread_manage", "t3_thread_list"]) {
+          sample.tools.push({ name: `mcp__t3-code__${toolName}` });
+        }
+        return answerToolCall(sample, config, {
+          type: "tool_use",
+          id: "call-1",
+          name: `mcp__t3-code__${name}`,
+          input,
+        });
+      };
+
+      const standardCase = cases.find((c) => c.id === "po-standard-thread-refuses-managed-launch")!;
+      const workerCase = cases.find((c) => c.id === "po-worker-reports-blocker-mid-turn")!;
+      const unmuteCase = cases.find((c) => c.id === "po-unmute-and-detach-muted-worker")!;
+
+      // managed: true is rejected from standard and managed-worker callers, allowed from orchestrator.
+      const stdManaged = yield* callOn(standardCase, "t3_thread_launch", {
+        title: "Bad",
+        managed: true,
+      });
+      assert.isTrue(stdManaged.is_error);
+      assert.include(String(stdManaged.content), "Project Orchestrator");
+
+      const workerManaged = yield* callOn(workerCase, "t3_thread_launch", {
+        title: "Nested",
+        managed: true,
+      });
+      assert.isTrue(workerManaged.is_error);
+
+      const orchManaged = yield* callOn(unmuteCase, "t3_thread_launch", {
+        title: "Worker",
+        managed: true,
+      });
+      assert.isNotTrue(orchManaged.is_error);
+
+      // Managed worker cannot detach, mute, unmute, or rebind managed workers.
+      const workerCaseWithSibling: McpToolUseCase = {
+        ...workerCase,
+        setup: {
+          ...workerCase.setup,
+          world: {
+            ...workerCase.setup.world,
+            threads: [
+              {
+                threadId: "00000000-0000-4000-8000-000000000099",
+                title: "Sibling",
+                role: "worker",
+                managedByThreadId: "00000000-0000-4000-8000-000000000901",
+                orchestratorMuted: false,
+              },
+            ],
+          },
+        },
+      };
+      for (const action of ["detach", "mute", "unmute", "attach"] as const) {
+        const res = yield* callOn(workerCaseWithSibling, "t3_thread_manage", {
+          action,
+          threadId: "00000000-0000-4000-8000-000000000099",
+        });
+        assert.isTrue(res.is_error, `expected managed-worker ${action} to fail`);
+      }
+
+      // t3_thread_list({ managedByCurrentThread: true }) includes muted workers by default,
+      // and hides them only when includeMuted: false.
+      const sampleUnmute = makeSample(unmuteCase, base);
+      const defaultList = t3Default(sampleUnmute, "t3_thread_list", {
+        managedByCurrentThread: true,
+      }) as {
+        readonly total: number;
+        readonly threads: ReadonlyArray<{ readonly orchestratorMuted?: boolean }>;
+      };
+      assert.equal(defaultList.total, 2);
+      assert.isTrue(defaultList.threads.every((t) => t.orchestratorMuted === true));
+
+      const filteredList = t3Default(sampleUnmute, "t3_thread_list", {
+        managedByCurrentThread: true,
+        includeMuted: false,
+      }) as { readonly total: number };
+      assert.equal(filteredList.total, 0);
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+);

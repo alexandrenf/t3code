@@ -66,7 +66,8 @@ const handlers = {
       }
       const urgency = input.urgency ?? "info";
       const workerLink = McpInvocationContext.threadLinkFor(scope, caller.id, caller.title);
-      const text = `[project_worker:worker_report urgency=${urgency} from=${workerLink}]\n\n${input.message}`;
+      const escapedBody = input.message.replaceAll(/<\/(worker_report)/gi, "<\\/$1");
+      const text = `[project_worker:worker_report urgency=${urgency} from=${workerLink}]\n\n<worker_report>\n${escapedBody}\n</worker_report>`;
       const id = yield* nextReportId();
       const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
       const sent = yield* threads

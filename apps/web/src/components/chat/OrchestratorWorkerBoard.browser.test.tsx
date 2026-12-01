@@ -6,6 +6,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { readLocalApi } from "../../localApi";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -158,5 +159,62 @@ describe("OrchestratorWorkerBoard", () => {
     await Promise.resolve();
     expect(ensureSpy).toHaveBeenCalledTimes(1);
     expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("announces worker status and muted state, reflects active right-panel worker with aria-pressed, and uses aria-disabled when read-only", async () => {
+    const workerApproval = makeThreadFixture({
+      id: ThreadId.make("worker-approval"),
+      environmentId: envId,
+      projectId,
+      title: "Approval Worker",
+      managedByThreadId: orchId,
+      hasPendingApprovals: true,
+    });
+    const workerMuted = makeThreadFixture({
+      id: ThreadId.make("worker-muted"),
+      environmentId: envId,
+      projectId,
+      title: "Muted Worker",
+      managedByThreadId: orchId,
+      orchestratorMuted: true,
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([workerApproval, workerMuted]);
+    vi.mocked(useEnvironmentScope).mockReturnValue(false);
+    const ensureSpy = vi.fn();
+    vi.mocked(useOrchestrationCommand).mockReturnValue(ensureSpy as never);
+    useRightPanelStore.getState().removeThread(orchestratorRef);
+    using _cleanup = {
+      [Symbol.dispose]: () => useRightPanelStore.getState().removeThread(orchestratorRef),
+    };
+
+    await using screen = await render(
+      <OrchestratorWorkerBoard
+        orchestratorRef={orchestratorRef}
+        projectId={projectId}
+        onNavigateToThread={vi.fn()}
+      />,
+    );
+
+    const approvalChip = screen.getByTestId("orchestrator-worker-chip-worker-approval");
+    const mutedChip = screen.getByTestId("orchestrator-worker-chip-worker-muted");
+    await expect
+      .element(approvalChip)
+      .toHaveAttribute("aria-label", "Approval Worker: Needs approval");
+    await expect
+      .element(mutedChip)
+      .toHaveAttribute("aria-label", "Muted Worker: Ready, muted from orchestrator");
+    await expect.element(approvalChip).toHaveAttribute("aria-pressed", "false");
+    await expect.element(mutedChip).toHaveAttribute("aria-pressed", "false");
+
+    await userEvent.click(approvalChip);
+    await expect.element(approvalChip).toHaveAttribute("aria-pressed", "true");
+    await expect.element(mutedChip).toHaveAttribute("aria-pressed", "false");
+
+    // Read-only Fresh session button stays focusable via aria-disabled instead of native disabled.
+    const freshBtn = screen.getByRole("button", { name: "Fresh session" });
+    await expect.element(freshBtn).toHaveAttribute("aria-disabled", "true");
+    await expect.element(freshBtn).not.toHaveAttribute("disabled");
+    await userEvent.click(freshBtn, { force: true });
+    expect(ensureSpy).not.toHaveBeenCalled();
   });
 });

@@ -1615,7 +1615,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         <View className="flex-row items-center gap-1.5" style={{ minHeight: titleLineHeight }}>
           {isOrchestratorRow ? (
             <View
-              className={cn("rounded-full px-1.5 py-0.5", selected ? "bg-white/15" : "bg-subtle")}
+              className={cn(
+                "rounded-full px-1.5 py-0.5",
+                selected
+                  ? "bg-adaptive-neutral-950-a10-white-a10"
+                  : "bg-adaptive-indigo-500-a12-a16",
+              )}
             >
               <Text
                 className={cn(
